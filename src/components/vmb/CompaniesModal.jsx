@@ -22,7 +22,7 @@ import { listCompanies, deleteCompany } from '../../services/vmbApi'
  * tham chiếu, BE chặn — FE hiển thị message từ server.
  *
  * ── 2026-11-30 ──────────────────────────────────────────
- * Modal 80dvw × 80dvh, chữ to hơn, và có ô tìm kiếm fuzzy theo tên / mã
+ * Modal 80dvw × 80dvh, chữ to hơn, và có ô tìm kiếm bỏ dấu theo tên / mã
  * công ty / MST. Khớp công ty mẹ → hiện kèm toàn bộ chi nhánh; khớp mỗi
  * chi nhánh → hiện card mẹ nhưng chỉ liệt kê chi nhánh khớp.
  */
@@ -317,93 +317,101 @@ function buildDeleteMessage(c, tree) {
 }
 
 // ═════════════════════════════════════════════════════════
-// Tìm kiếm fuzzy
+// Tìm kiếm
 // ═════════════════════════════════════════════════════════
 
 /** Bỏ dấu tiếng Việt + hạ chữ thường để "cty vi na" khớp "CÔNG TY VI NA ÚC". */
 function normalizeText(s) {
   return String(s ?? '')
     .normalize('NFD')
-    .replace(/\p{M}/gu, '')
+    .replace(/\\p{M}/gu, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
-    .replace(/\s+/g, ' ')
+    .replace(/\\s+/g, ' ')
     .trim()
 }
 
-const digitsOf = s => String(s ?? '').replace(/\D/g, '')
+const digitsOf = s => String(s ?? '').replace(/\\D/g, '')
 
-/** Chữ cái đầu mỗi từ: "CÔNG TY TNHH CACLCO" → "cttc" */
-const acronymOf = norm =>
-  norm.split(' ').filter(Boolean).map(w => w[0]).join('')
+/**
+ * Chuẩn bị một chuỗi để so khớp: bản bỏ dấu, bản bỏ luôn khoảng trắng và dấu
+ * câu, cùng vị trí bắt đầu của từng từ trong bản đã bỏ đó.
+ */
+function prepHay(text) {
+  const norm = normalizeText(text)
+  const words = norm.split(/[^a-z0-9]+/).filter(Boolean)
+  const starts = new Set()
+  let n = 0
+  for (const w of words) { starts.add(n); n += w.length }
+  return { norm, squished: words.join(''), starts }
+}
 
 /**
  * Điểm khớp giữa một chuỗi và một từ khóa.
  *
- * Ưu tiên: khớp đầu chuỗi > khớp đầu từ > khớp giữa chuỗi > khớp rời rạc
- * (subsequence, kiểu gõ tắt "cqlcv" ra "công ty quản lý cơ vận"). Trả 0 khi
- * không khớp — gọi bên ngoài dùng 0 để loại bản ghi.
+ * Chỉ nhận ĐOẠN LIỀN NHAU, có bỏ qua khoảng trắng: "vina" ra "VI NA ÚC"
+ * nhưng KHÔNG ra "VIỆT NAM CREATE" — khớp rời rạc kiểu v…i…n…a nằm rải rác
+ * trong câu cho ra quá nhiều bản ghi vô nghĩa. Trả 0 khi không khớp.
  */
-function fuzzyScore(hay, needle) {
+function matchScore(hay, needle, wordStartOnly = false) {
   if (!needle) return 1
-  if (!hay) return 0
+  if (!hay.squished) return 0
 
-  const idx = hay.indexOf(needle)
-  if (idx === 0) return 1000
-  if (idx > 0) return (hay[idx - 1] === ' ' ? 900 : 800) - Math.min(idx, 80) * 0.5
+  if (hay.norm.startsWith(needle) || hay.squished.startsWith(needle)) return 1000
 
-  // Dưới 3 ký tự mà khớp rời rạc thì ra cả danh sách — vô nghĩa, bỏ
-  if (needle.length < 3) return 0
-
-  let pos = 0
-  let last = -2
-  let run = 0
-  let score = 0
-  for (const ch of needle) {
-    let found = -1
-    while (pos < hay.length) {
-      if (hay[pos] === ch) { found = pos; pos++; break }
-      pos++
-    }
-    if (found < 0) return 0
-    run = found === last + 1 ? run + 1 : 0
-    score += 4 + run * 3
-    if (found === 0 || hay[found - 1] === ' ') score += 10
-    last = found
+  // Bắt đầu từ đầu một từ nào đó: "vi na uc" → "vinauc" khớp "vina"
+  for (let i = hay.squished.indexOf(needle); i >= 0; i = hay.squished.indexOf(needle, i + 1)) {
+    if (hay.starts.has(i)) return 900 - Math.min(i, 80) * 0.5
   }
-  return 200 + score
+
+  // Rơi vào giữa một từ: "hyst" trong "amethyst". Từ khóa quá ngắn thì bỏ,
+  // không thì gõ "vi" là ra sạch danh sách.
+  if (wordStartOnly) return 0
+  const mid = hay.squished.indexOf(needle)
+  return mid < 0 ? 0 : 700 - Math.min(mid, 80) * 0.5
 }
 
-function scoreCompany(c, tokens) {
-  const name = normalizeText(c.name)
-  const short = normalizeText(c.shortName)
-  const acro = acronymOf(name)
+/**
+ * Bộ chấm điểm của một công ty: trả về hàm nhận từ khóa → điểm.
+ * Tìm trên tên, mã công ty, email; từ khóa toàn số thì tra thêm MST / SĐT.
+ */
+function companyScorer(c) {
+  const fields = [
+    { hay: prepHay(c.name), weight: 1 },
+    { hay: prepHay(c.shortName), weight: 1.05 },
+    { hay: prepHay(c.email), weight: 0.7 },
+  ]
   const tax = digitsOf(c.taxId)
   const phone = digitsOf(c.phone)
-  const email = normalizeText(c.email)
 
+  return (needle, wordStartOnly) => {
+    // Chỉ tra MST / SĐT khi từ khóa toàn số — "xyz123" mà khớp MST chứa 123 thì vô lý
+    let best = 0
+    if (/^\\d{3,}$/.test(needle)) {
+      if (tax.startsWith(needle)) best = 1050
+      else if (tax.includes(needle)) best = 880
+      else if (phone.includes(needle)) best = 820
+    }
+    for (const f of fields) {
+      best = Math.max(best, matchScore(f.hay, needle, wordStartOnly) * f.weight)
+    }
+    return best
+  }
+}
+
+/** Khớp nguyên cụm sau khi bỏ khoảng trắng: "vi na" vẫn chỉ ra "VI NA ÚC" */
+const scorePhrase = (c, phrase) => companyScorer(c)(phrase, false)
+
+/** Khớp rời từng từ — mọi từ đều phải khớp thì mới nhận */
+function scoreTokens(c, tokens) {
+  const score = companyScorer(c)
   let total = 0
   for (const t of tokens) {
-    // Chỉ coi là "tìm theo MST / SĐT" khi từ khóa toàn số — "xyz123" mà khớp
-    // MST chứa 123 thì vô lý
-    const tDigits = /^[\d\s.\-]+$/.test(t) ? digitsOf(t) : ''
-    let best = 0
-
-    best = Math.max(best, fuzzyScore(name, t))
-    best = Math.max(best, fuzzyScore(short, t) * 1.05)
-    best = Math.max(best, fuzzyScore(acro, t) * 0.95)
-    best = Math.max(best, fuzzyScore(email, t) * 0.7)
-
-    if (tDigits.length >= 3) {
-      if (tax.startsWith(tDigits)) best = Math.max(best, 1050)
-      else if (tax.includes(tDigits)) best = Math.max(best, 880)
-      if (phone.includes(tDigits)) best = Math.max(best, 820)
-    }
-
-    if (best <= 0) return 0
-    total += best
+    const s = score(t, t.length < 3)
+    if (s <= 0) return 0
+    total += s
   }
-  return total
+  return total / tokens.length
 }
 
 /**
@@ -417,13 +425,27 @@ function filterTree(tree, query) {
     return tree.map(n => ({ ...n, totalBranches: n.branches.length, hiddenBranches: 0 }))
   }
 
-  const tokens = q.split(' ').filter(Boolean)
+  const tokens = q.split(/[^a-z0-9]+/).filter(Boolean)
+  if (!tokens.length) {
+    return tree.map(n => ({ ...n, totalBranches: n.branches.length, hiddenBranches: 0 }))
+  }
+
+  // Cụm trước, từ rời sau: chỉ khi không công ty nào khớp cả cụm mới nới ra
+  // thành "mọi từ đều phải khớp", để "vi na" không kéo theo "VIỆT NAM ...".
+  const phrase = tokens.join('')
+  return pick(tree, c => scorePhrase(c, phrase))
+      || pick(tree, c => scoreTokens(c, tokens))
+      || []
+}
+
+/** Lọc cây theo một hàm chấm điểm; trả null nếu không có gì khớp */
+function pick(tree, score) {
   const out = []
 
   for (const node of tree) {
-    const rootScore = scoreCompany(node.root, tokens)
+    const rootScore = score(node.root)
     const hits = node.branches
-      .map(b => ({ b, s: scoreCompany(b, tokens) }))
+      .map(b => ({ b, s: score(b) }))
       .filter(x => x.s > 0)
     const bestHit = hits.length ? Math.max(...hits.map(x => x.s)) : 0
 
@@ -450,5 +472,6 @@ function filterTree(tree, query) {
     }
   }
 
+  if (!out.length) return null
   return out.sort((a, b) => b.score - a.score).map(x => x.node)
 }
