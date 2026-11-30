@@ -20,10 +20,16 @@ import { listCompanies, deleteCompany } from '../../services/vmbApi'
  *
  * Xóa công ty gốc → warning: sẽ xóa cả chi nhánh. Nếu có passenger/ticket
  * tham chiếu, BE chặn — FE hiển thị message từ server.
+ *
+ * ── 2026-11-30 ──────────────────────────────────────────
+ * Modal 80dvw × 80dvh, chữ to hơn, và có ô tìm kiếm fuzzy theo tên / mã
+ * công ty / MST. Khớp công ty mẹ → hiện kèm toàn bộ chi nhánh; khớp mỗi
+ * chi nhánh → hiện card mẹ nhưng chỉ liệt kê chi nhánh khớp.
  */
 export default function CompaniesModal({ onClose, onDirty }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
+  const [query, setQuery] = useState('')
 
   const [form, setForm] = useState(null)          // { mode, parent?, row?, existingBranchCount? }
   const [confirmDel, setConfirmDel] = useState(null)
@@ -43,6 +49,12 @@ export default function CompaniesModal({ onClose, onDirty }) {
   useEffect(() => { load() }, [load])
 
   const tree = useMemo(() => buildTree(rows), [rows])
+  const view = useMemo(() => filterTree(tree, query), [tree, query])
+
+  const shownCount = useMemo(
+    () => view.reduce((n, v) => n + 1 + v.branches.length, 0),
+    [view]
+  )
 
   const doDelete = async () => {
     if (!confirmDel) return
@@ -57,37 +69,83 @@ export default function CompaniesModal({ onClose, onDirty }) {
     }
   }
 
+  const searching = query.trim().length > 0
+
   return (
     <>
-      <Modal open onClose={onClose} title="Quản lý công ty" size="xl" closeOnBackdrop>
-        <div className="mb-3 flex items-center gap-2">
-          <div className="flex-1 text-xs text-gray-500">
-            {loading ? 'Đang tải…' : `${rows.length} bản ghi (bao gồm chi nhánh)`}
-          </div>
-          <button type="button"
-            onClick={() => setForm({ mode: 'create-root' })}
-            className="px-3 py-1.5 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700">
-            + Thêm công ty
-          </button>
-        </div>
-
-        {tree.length === 0 && !loading ? (
-          <div className="py-12 text-center text-sm text-gray-400">
-            Chưa có công ty nào. Bấm "+ Thêm công ty" để tạo.
-          </div>
-        ) : (
-          <div className="space-y-2 max-h-[65vh] overflow-y-auto pr-1">
-            {tree.map(node => (
-              <CompanyCard key={node.root.id} node={node}
-                onEdit={(c) => setForm({ mode: 'edit', row: c })}
-                onAddBranch={() => setForm({
-                  mode: 'create-branch', parent: node.root, existingBranchCount: node.branches.length,
-                })}
-                onDelete={(c) => setConfirmDel(c)}
+      <Modal open onClose={onClose} title="Quản lý công ty" size="company" closeOnBackdrop>
+        <div className="flex flex-col h-full min-h-0">
+          <div className="mb-3 flex items-center gap-2 flex-wrap">
+            <div className="relative flex-1 min-w-[240px] max-w-xl">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
+                <svg viewBox="0 0 20 20" className="w-4 h-4" fill="currentColor">
+                  <path fillRule="evenodd" d="M9 3.5a5.5 5.5 0 1 0 3.473 9.77l3.128 3.129a.75.75 0 1 0 1.061-1.06l-3.128-3.13A5.5 5.5 0 0 0 9 3.5ZM5 9a4 4 0 1 1 8 0 4 4 0 0 1-8 0Z" clipRule="evenodd" />
+                </svg>
+              </span>
+              <input
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery('') }
+                }}
+                placeholder="Tìm theo tên công ty, mã công ty hoặc MST…"
+                className="w-full pl-9 pr-10 py-2 text-sm rounded-lg border border-gray-200 bg-white
+                           outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100
+                           placeholder:text-gray-400"
               />
-            ))}
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Xóa từ khóa"
+                  title="Xóa từ khóa"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md
+                             text-gray-400 hover:bg-gray-100 hover:text-gray-700
+                             flex items-center justify-center transition-colors"
+                >
+                  <svg viewBox="0 0 20 20" className="w-4 h-4" fill="currentColor">
+                    <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            <div className="text-xs text-gray-500 whitespace-nowrap">
+              {loading
+                ? 'Đang tải…'
+                : searching
+                  ? `${shownCount}/${rows.length} bản ghi khớp`
+                  : `${rows.length} bản ghi (bao gồm chi nhánh)`}
+            </div>
+
+            <button type="button"
+              onClick={() => setForm({ mode: 'create-root' })}
+              className="px-3 py-1.5 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700">
+              + Thêm công ty
+            </button>
           </div>
-        )}
+
+          {view.length === 0 && !loading ? (
+            <div className="py-12 text-center text-sm text-gray-400">
+              {searching
+                ? <>Không tìm thấy công ty nào khớp với “{query.trim()}”.</>
+                : <>Chưa có công ty nào. Bấm "+ Thêm công ty" để tạo.</>}
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 space-y-2 overflow-y-auto pr-1">
+              {view.map(node => (
+                <CompanyCard key={node.root.id} node={node}
+                  hiddenBranches={node.hiddenBranches}
+                  onEdit={(c) => setForm({ mode: 'edit', row: c })}
+                  onAddBranch={() => setForm({
+                    mode: 'create-branch', parent: node.root, existingBranchCount: node.totalBranches,
+                  })}
+                  onDelete={(c) => setConfirmDel(c)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
 
       {form && (
@@ -118,21 +176,22 @@ export default function CompaniesModal({ onClose, onDirty }) {
 
 // ─────────────────────────────────────────────────────────
 
-function CompanyCard({ node, onEdit, onAddBranch, onDelete }) {
+function CompanyCard({ node, hiddenBranches = 0, onEdit, onAddBranch, onDelete }) {
   const { root, branches } = node
+  const totalBranches = node.totalBranches ?? branches.length
   return (
     <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
       <div className="p-3 flex items-start gap-3 border-b border-gray-100 bg-gradient-to-r from-slate-50 to-blue-50/60">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap mb-1">
-            <span className="text-sm font-bold text-gray-900">{root.name}</span>
+            <span className="text-[18px] leading-snug font-bold text-gray-900">{root.name}</span>
             {root.shortName && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+              <span className="text-[13px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700">
                 {root.shortName}
               </span>
             )}
-            {branches.length > 0 && (
-              <span className="text-[10px] text-gray-500">· {branches.length} chi nhánh</span>
+            {totalBranches > 0 && (
+              <span className="text-[11.6px] text-gray-500">· {totalBranches} chi nhánh</span>
             )}
           </div>
           <CompanyMeta c={root} />
@@ -159,10 +218,10 @@ function CompanyCard({ node, onEdit, onAddBranch, onDelete }) {
             <div key={b.id} className="p-2.5 pl-8 flex items-start gap-3 bg-gray-50/50">
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] text-gray-400">⌞</span>
-                  <span className="text-sm text-gray-800">{b.name}</span>
+                  <span className="text-[11.6px] text-gray-400">⌞</span>
+                  <span className="text-[18px] leading-snug text-gray-800">{b.name}</span>
                   {b.shortName && (
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                    <span className="text-[13px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
                       {b.shortName}
                     </span>
                   )}
@@ -183,6 +242,12 @@ function CompanyCard({ node, onEdit, onAddBranch, onDelete }) {
           ))}
         </div>
       )}
+
+      {hiddenBranches > 0 && (
+        <div className="px-3 py-1.5 text-[11.6px] text-gray-400 bg-gray-50/50 border-t border-gray-100">
+          Còn {hiddenBranches} chi nhánh khác không khớp từ khóa — xóa từ khóa để xem đầy đủ.
+        </div>
+      )}
     </div>
   )
 }
@@ -199,7 +264,7 @@ function CompanyMeta({ c, inheritFrom }) {
   ].filter(x => x.v || x.inh)
 
   return (
-    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.8px]">
       {items.map((x, i) => (
         <span key={i} className="text-gray-500">
           <span className="text-gray-400">{x.label}:</span>{' '}
@@ -249,4 +314,141 @@ function buildDeleteMessage(c, tree) {
     return `Xóa "${c.name}"? Chỉ xóa được nếu không có hành khách/vé nào tham chiếu.`
   }
   return `Xóa chi nhánh "${c.name}"? Chỉ xóa được nếu không có hành khách/vé nào tham chiếu.`
+}
+
+// ═════════════════════════════════════════════════════════
+// Tìm kiếm fuzzy
+// ═════════════════════════════════════════════════════════
+
+/** Bỏ dấu tiếng Việt + hạ chữ thường để "cty vi na" khớp "CÔNG TY VI NA ÚC". */
+function normalizeText(s) {
+  return String(s ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const digitsOf = s => String(s ?? '').replace(/\D/g, '')
+
+/** Chữ cái đầu mỗi từ: "CÔNG TY TNHH CACLCO" → "cttc" */
+const acronymOf = norm =>
+  norm.split(' ').filter(Boolean).map(w => w[0]).join('')
+
+/**
+ * Điểm khớp giữa một chuỗi và một từ khóa.
+ *
+ * Ưu tiên: khớp đầu chuỗi > khớp đầu từ > khớp giữa chuỗi > khớp rời rạc
+ * (subsequence, kiểu gõ tắt "cqlcv" ra "công ty quản lý cơ vận"). Trả 0 khi
+ * không khớp — gọi bên ngoài dùng 0 để loại bản ghi.
+ */
+function fuzzyScore(hay, needle) {
+  if (!needle) return 1
+  if (!hay) return 0
+
+  const idx = hay.indexOf(needle)
+  if (idx === 0) return 1000
+  if (idx > 0) return (hay[idx - 1] === ' ' ? 900 : 800) - Math.min(idx, 80) * 0.5
+
+  // Dưới 3 ký tự mà khớp rời rạc thì ra cả danh sách — vô nghĩa, bỏ
+  if (needle.length < 3) return 0
+
+  let pos = 0
+  let last = -2
+  let run = 0
+  let score = 0
+  for (const ch of needle) {
+    let found = -1
+    while (pos < hay.length) {
+      if (hay[pos] === ch) { found = pos; pos++; break }
+      pos++
+    }
+    if (found < 0) return 0
+    run = found === last + 1 ? run + 1 : 0
+    score += 4 + run * 3
+    if (found === 0 || hay[found - 1] === ' ') score += 10
+    last = found
+  }
+  return 200 + score
+}
+
+function scoreCompany(c, tokens) {
+  const name = normalizeText(c.name)
+  const short = normalizeText(c.shortName)
+  const acro = acronymOf(name)
+  const tax = digitsOf(c.taxId)
+  const phone = digitsOf(c.phone)
+  const email = normalizeText(c.email)
+
+  let total = 0
+  for (const t of tokens) {
+    // Chỉ coi là "tìm theo MST / SĐT" khi từ khóa toàn số — "xyz123" mà khớp
+    // MST chứa 123 thì vô lý
+    const tDigits = /^[\d\s.\-]+$/.test(t) ? digitsOf(t) : ''
+    let best = 0
+
+    best = Math.max(best, fuzzyScore(name, t))
+    best = Math.max(best, fuzzyScore(short, t) * 1.05)
+    best = Math.max(best, fuzzyScore(acro, t) * 0.95)
+    best = Math.max(best, fuzzyScore(email, t) * 0.7)
+
+    if (tDigits.length >= 3) {
+      if (tax.startsWith(tDigits)) best = Math.max(best, 1050)
+      else if (tax.includes(tDigits)) best = Math.max(best, 880)
+      if (phone.includes(tDigits)) best = Math.max(best, 820)
+    }
+
+    if (best <= 0) return 0
+    total += best
+  }
+  return total
+}
+
+/**
+ * Lọc cây theo từ khóa.
+ *   - khớp công ty mẹ  → giữ nguyên TOÀN BỘ chi nhánh của nó
+ *   - chỉ khớp chi nhánh → giữ card mẹ, chỉ liệt kê chi nhánh khớp
+ */
+function filterTree(tree, query) {
+  const q = normalizeText(query)
+  if (!q) {
+    return tree.map(n => ({ ...n, totalBranches: n.branches.length, hiddenBranches: 0 }))
+  }
+
+  const tokens = q.split(' ').filter(Boolean)
+  const out = []
+
+  for (const node of tree) {
+    const rootScore = scoreCompany(node.root, tokens)
+    const hits = node.branches
+      .map(b => ({ b, s: scoreCompany(b, tokens) }))
+      .filter(x => x.s > 0)
+    const bestHit = hits.length ? Math.max(...hits.map(x => x.s)) : 0
+
+    if (rootScore > 0) {
+      out.push({
+        node: {
+          root: node.root,
+          branches: node.branches,
+          totalBranches: node.branches.length,
+          hiddenBranches: 0,
+        },
+        score: rootScore + bestHit * 0.01,
+      })
+    } else if (hits.length) {
+      out.push({
+        node: {
+          root: node.root,
+          branches: hits.map(x => x.b),
+          totalBranches: node.branches.length,
+          hiddenBranches: node.branches.length - hits.length,
+        },
+        score: bestHit * 0.9,
+      })
+    }
+  }
+
+  return out.sort((a, b) => b.score - a.score).map(x => x.node)
 }

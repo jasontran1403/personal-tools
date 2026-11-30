@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import {
   Engine, cellKey, cellLabel, colToLetter, formatValue, isError, addressOf,
 } from '../../lib/formulaEngine'
-import { parseClipboardTable, DEFAULT_COL_WIDTH } from '../../lib/sheetIO'
+import { parseClipboardTable, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT } from '../../lib/sheetIO'
 
 /**
  * Lưới bảng tính sửa được — kiểu Google Sheets.
@@ -16,7 +16,8 @@ import { parseClipboardTable, DEFAULT_COL_WIDTH } from '../../lib/sheetIO'
  * trình duyệt đứng hình. Đây gọi là windowing, tự làm để khỏi kéo thêm thư viện.
  */
 
-const ROW_H = 30
+const ROW_H = DEFAULT_ROW_HEIGHT
+const WRAP_LINE_H = 18
 const HEADER_H = 30
 const ROW_LABEL_W = 52
 const OVERSCAN = 6          // số dòng vẽ dư trên/dưới khung nhìn
@@ -32,7 +33,7 @@ const TEXT_COLORS = [
 ]
 
 export default function SheetEditor({
-  sheet,               // { name, rows, cols, cells, colWidths }
+  sheet,               // { name, rows, cols, cells, colWidths, rowHeights }
   onChange,            // (nextSheet) => void
   readOnly = false,
   className = '',
@@ -57,7 +58,7 @@ export default function SheetEditor({
   const lastPointRef = useRef(null)
   const resizeRef = useRef(null)      // đang kéo giãn cột
 
-  // ── Tính lại toàn bộ khi dữ liệu đổi ────────────────────────────
+  // ── Tính lại toàn bộ khi dữ liệu đổi ──────────────────────────────
   // Engine mới mỗi lần cells đổi; nó tự nhớ kết quả từng ô nên một lượt vẽ
   // chỉ tính mỗi công thức đúng một lần dù nhiều ô cùng tham chiếu tới.
   const engine = useMemo(
@@ -78,10 +79,38 @@ export default function SheetEditor({
 
   const totalWidth = colOffsets[sheet.cols]
 
+  /**
+   * Dòng không còn cao bằng nhau: ô bật xuống dòng (import từ file) cần nhiều
+   * hàng chữ. Giữ mảng cộng dồn để quy đổi scrollTop ↔ chỉ số dòng trong O(log n)
+   * thay vì chia cho một hằng số như trước.
+   */
+  const heightOf = useCallback(
+    r => sheet.rowHeights?.[r] || ROW_H,
+    [sheet.rowHeights]
+  )
+
+  const rowOffsets = useMemo(() => {
+    const out = new Array(sheet.rows + 1)
+    out[0] = 0
+    const heights = sheet.rowHeights || {}
+    for (let r = 0; r < sheet.rows; r++) out[r + 1] = out[r] + (heights[r] || ROW_H)
+    return out
+  }, [sheet.rows, sheet.rowHeights])
+
+  const totalHeight = rowOffsets[sheet.rows]
+
+  const rowAt = useCallback(y => {
+    let lo = 0, hi = sheet.rows - 1, ans = 0
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (rowOffsets[mid] <= y) { ans = mid; lo = mid + 1 } else hi = mid - 1
+    }
+    return ans
+  }, [rowOffsets, sheet.rows])
+
   // ── Chỉ vẽ phần đang nhìn thấy ──────────────────────────────────
-  const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN)
-  const lastRow  = Math.min(sheet.rows - 1,
-    Math.ceil((scrollTop + viewportH) / ROW_H) + OVERSCAN)
+  const firstRow = Math.max(0, rowAt(scrollTop) - OVERSCAN)
+  const lastRow  = Math.min(sheet.rows - 1, rowAt(scrollTop + viewportH) + OVERSCAN)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -93,7 +122,7 @@ export default function SheetEditor({
     return () => ro.disconnect()
   }, [])
 
-  // ── Đọc / ghi ô ─────────────────────────────────────────────────
+  // ── Đọc / ghi ô ─────────────────────────────────────────────
 
   const rawAt = (r, c) => sheet.cells[cellKey(r, c)]?.v ?? ''
   const styleAt = (r, c) => sheet.cells[cellKey(r, c)]?.s
@@ -134,7 +163,7 @@ export default function SheetEditor({
 
   const setCell = (r, c, v) => patchCells([{ r, c, v }])
 
-  // ── Vùng chọn ───────────────────────────────────────────────────
+  // ── Vùng chọn ────────────────────────────────────────────────
 
   const bounds = useMemo(() => ({
     r1: Math.min(sel.r, sel.r2), r2: Math.max(sel.r, sel.r2),
@@ -159,7 +188,7 @@ export default function SheetEditor({
     return count ? { sum, count, avg: sum / count } : null
   }, [bounds, selectedCount, engine])
 
-  // ── Bắt đầu / kết thúc sửa ô ────────────────────────────────────
+  // ── Bắt đầu / kết thúc sửa ô ───────────────────────────────────
 
   const beginEdit = (r, c, initial) => {
     if (readOnly) return
@@ -182,9 +211,9 @@ export default function SheetEditor({
 
   const cancelEdit = () => { pointRef.current = null; setEditing(null) }
 
-  // ══════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════
   // Nhập công thức
-  // ══════════════════════════════════════════════════════════════
+  // ═══════════════════════════════════════════════════════════
 
   const isFormula = editing != null && String(editing.draft).startsWith('=')
 
@@ -307,10 +336,11 @@ export default function SheetEditor({
   const scrollIntoView = (r, c) => {
     const el = scrollRef.current
     if (!el) return
-    const top = r * ROW_H
+    const top = rowOffsets[r]
+    const h = heightOf(r)
     if (top < el.scrollTop) el.scrollTop = top
-    else if (top + ROW_H > el.scrollTop + el.clientHeight - HEADER_H) {
-      el.scrollTop = top + ROW_H - el.clientHeight + HEADER_H
+    else if (top + h > el.scrollTop + el.clientHeight - HEADER_H) {
+      el.scrollTop = top + h - el.clientHeight + HEADER_H
     }
     const left = colOffsets[c]
     if (left < el.scrollLeft) el.scrollLeft = left
@@ -333,7 +363,7 @@ export default function SheetEditor({
     }
   }, [editing?.r, editing?.c])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Bàn phím ────────────────────────────────────────────────────
+  // ── Bàn phím ────────────────────────────────────────────────
 
   const onKeyDown = e => {
     if (editing) {
@@ -390,7 +420,7 @@ export default function SheetEditor({
     }
   }
 
-  // ── Sao chép / dán ──────────────────────────────────────────────
+  // ── Sao chép / dán ───────────────────────────────────────────
 
   const copySelection = () => {
     const lines = []
@@ -426,7 +456,7 @@ export default function SheetEditor({
     })
   }
 
-  // ── Định dạng ───────────────────────────────────────────────────
+  // ── Định dạng ──────────────────────────────────────────────
 
   const applyStyle = patch => {
     const updates = []
@@ -449,7 +479,7 @@ export default function SheetEditor({
     patchCells(updates)
   }
 
-  // ── Kéo giãn cột ────────────────────────────────────────────────
+  // ── Kéo giãn cột ────────────────────────────────────────────
 
   const startResize = (e, c) => {
     e.preventDefault()
@@ -470,7 +500,7 @@ export default function SheetEditor({
     window.addEventListener('mouseup', onUp)
   }
 
-  // ── Kéo chọn vùng ───────────────────────────────────────────────
+  // ── Kéo chọn vùng ──────────────────────────────────────────
 
   const onCellMouseDown = (e, r, c) => {
     if (e.button !== 0) return
@@ -507,7 +537,7 @@ export default function SheetEditor({
     return () => window.removeEventListener('mouseup', stop)
   }, [])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Thanh công thức ─────────────────────────────────────────────
+  // ── Thanh công thức ────────────────────────────────────────
 
   const activeRaw = rawAt(sel.r, sel.c)
   const activeStyle = styleAt(sel.r, sel.c) || {}
@@ -515,7 +545,7 @@ export default function SheetEditor({
   const rows = []
   for (let r = firstRow; r <= lastRow; r++) rows.push(r)
 
-  // ── Render ──────────────────────────────────────────────────────
+  // ── Render ────────────────────────────────────────────────
 
   return (
     <div className={`flex flex-col min-h-0 bg-white ${className}`}>
@@ -646,10 +676,10 @@ export default function SheetEditor({
           </div>
 
           {/* Thân — dùng padding thay vì vẽ hết, giữ đúng chiều cao thanh cuộn */}
-          <div style={{ height: sheet.rows * ROW_H, position: 'relative' }}>
+          <div style={{ height: totalHeight, position: 'relative' }}>
             {rows.map(r => (
               <div key={r} className="absolute left-0 flex"
-                style={{ top: r * ROW_H, height: ROW_H }}>
+                style={{ top: rowOffsets[r], height: heightOf(r) }}>
 
                 {/* Số dòng — dính trái khi cuộn ngang */}
                 <div
@@ -657,7 +687,7 @@ export default function SheetEditor({
                   className={`sticky left-0 z-10 shrink-0 flex items-center justify-center text-xs
                     border-r border-b border-gray-300 cursor-pointer tabular-nums
                     ${r >= bounds.r1 && r <= bounds.r2 ? 'bg-blue-100 text-blue-700 font-semibold' : 'bg-gray-100 text-gray-400'}`}
-                  style={{ width: ROW_LABEL_W }}>
+                  style={{ width: ROW_LABEL_W, height: heightOf(r) }}>
                   {r + 1}
                 </div>
 
@@ -679,7 +709,7 @@ export default function SheetEditor({
                         ${isActive ? 'ring-2 ring-blue-500 ring-inset z-10' : ''}`}
                       style={{
                         width: widthOf(c),
-                        height: ROW_H,
+                        height: heightOf(r),
                         background: isActive ? '#fff' : (st.bg || undefined),
                       }}>
 
@@ -705,7 +735,10 @@ export default function SheetEditor({
                         />
                       ) : (
                         <div
-                          className={`w-full h-full px-1.5 flex items-center text-sm whitespace-nowrap
+                          className={`w-full h-full px-1.5 flex text-sm
+                            ${st.wrap
+                              ? 'items-start py-1 whitespace-pre-wrap break-words'
+                              : 'items-center whitespace-nowrap'}
                             ${err ? 'text-red-600 font-semibold' : ''}`}
                           style={{
                             fontWeight: st.bold ? 700 : undefined,
@@ -713,6 +746,7 @@ export default function SheetEditor({
                             textDecoration: st.underline ? 'underline' : undefined,
                             color: err ? undefined : st.color,
                             fontSize: st.fontSize ? `${st.fontSize}px` : undefined,
+                            lineHeight: st.wrap ? `${WRAP_LINE_H}px` : undefined,
                             justifyContent:
                               st.align === 'center' ? 'center'
                               : st.align === 'right' ? 'flex-end'
@@ -754,7 +788,7 @@ export default function SheetEditor({
   )
 }
 
-/* ── Thành phần nhỏ ──────────────────────────────────────────────── */
+/* ── Thành phần nhỏ ──────────────────────────────────────────── */
 
 function FmtBtn({ active, onClick, title, children }) {
   return (

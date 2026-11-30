@@ -219,6 +219,9 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
               note: f.note || '',
               // 2026-11-07: Số vé riêng của dịch vụ (optional) — round-trip.
               ticketNumber: f.ticketNumber || '',
+              // 2026-11-27: Thuế suất VAT của dòng dịch vụ. BE trả null với data
+              // cũ → hiển thị & gửi lại 8% (mặc định dịch vụ chịu thuế).
+              vatRate: f.vatRate == null ? 8 : f.vatRate,
               orderIdx: f.orderIdx ?? 0,
             })),
             // Load lên với _originalTotal = null → chưa track. User paste

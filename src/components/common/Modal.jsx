@@ -54,6 +54,8 @@ const SIZE = {
   full: 'max-w-[96vw]',
   // ── 2026-11-07: preset riêng cho báo cáo công nợ: 70dvw × 80dvh ──
   debt: 'max-w-[70dvw] w-[70dvw]',
+  // ── 2026-11-30: quản lý công ty: 80dvw × 80dvh ──
+  company: 'max-w-[80dvw] w-[80dvw]',
   // ── 2026-11-19: form hành khách khi bật batch — rộng hơn xl ~20% để chứa
   //   card danh sách khách bên phải. ──
   batch: 'max-w-[68rem]',
@@ -117,6 +119,7 @@ export default function Modal({
         className={`relative w-full ${SIZE[size] || SIZE.md} bg-white rounded-2xl shadow-2xl
                     ${size === 'huge' ? 'max-h-[96dvh] h-[96dvh]'
                       : size === 'debt' ? 'max-h-[80dvh] h-[80dvh]'
+                      : size === 'company' ? 'max-h-[80dvh] h-[80dvh]'
                       : 'max-h-[92vh]'}
                     flex flex-col overflow-hidden`}
         onMouseDown={e => e.stopPropagation()}

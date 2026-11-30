@@ -12,7 +12,7 @@ import PriceInput from './PriceInput'
  *   Giữ nguyên VND → cộng thẳng vào tổng VND khi tính.
  *
  * Props:
- *   value       — TicketFeeIO[]  (id?, feeType, amount, currency?, note, orderIdx)
+ *   value       — TicketFeeIO[]  (id?, feeType, amount, currency?, note, vatRate?, orderIdx)
  *   onChange    — (newList) → void
  *   currency    — "VND" | "USD" của booking (dùng làm mặc định khi thêm phí)
  *   feeTypes    — [{ code, label }, ...] (từ /api/tools/vmb/fee-types)
@@ -24,6 +24,9 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
   const [pickCurrency, setPickCurrency] = useState(currency)
   // 2026-11-07: Số vé riêng cho dịch vụ (optional)
   const [pickTicketNumber, setPickTicketNumber] = useState('')
+  // 2026-11-27: Thuế suất VAT của dòng dịch vụ. Mặc định 8% — dịch vụ do đơn vị
+  //   VN bán vẫn chịu thuế kể cả khi hành trình có chặng quốc tế.
+  const [pickVat, setPickVat] = useState(8)
 
   const add = () => {
     if (!pickType) return
@@ -39,6 +42,7 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
         currency: pickCurrency || currency,
         note: '',
         ticketNumber: pickTicketNumber.trim(),
+        vatRate: pickVat,
         orderIdx: idx,
       },
     ])
@@ -46,6 +50,7 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
     setPickAmount('')
     setPickCurrency(currency)
     setPickTicketNumber('')
+    setPickVat(8)
   }
 
   const removeAt = (i) => {
@@ -67,6 +72,10 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
   // 2026-11-07: Sửa số vé riêng của dịch vụ
   const editTicketNumber = (i, v) => {
     onChange(value.map((f, idx) => idx === i ? { ...f, ticketNumber: v } : f))
+  }
+
+  const editVat = (i, v) => {
+    onChange(value.map((f, idx) => idx === i ? { ...f, vatRate: v } : f))
   }
 
   return (
@@ -103,6 +112,10 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
             placeholder="Số vé dịch vụ"
             className="w-full h-10 px-2 py-0 rounded-md border border-gray-300 bg-white text-sm font-mono outline-none focus:border-blue-500" />
         </div>
+        <div className="w-24">
+          <div className="text-[10px] font-semibold text-gray-600 mb-1">VAT</div>
+          <VatSelect value={pickVat} onChange={setPickVat} />
+        </div>
         <button type="button" onClick={add} disabled={!pickType || !pickAmount}
           className="h-10 px-3 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">
           + Thêm phí
@@ -135,6 +148,10 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
                 <div className="w-24">
                   <FeeCurrencyToggle value={feeCur} onChange={v => editCurrency(i, v)} compact />
                 </div>
+                <div className="w-24">
+                  <VatSelect value={f.vatRate == null ? 8 : f.vatRate}
+                    onChange={v => editVat(i, v)} compact />
+                </div>
                 {/* Số vé — prefix "Số vé:" dính sẵn, cùng bg với input (seamless) */}
                 <label className="h-9 w-44 flex items-center rounded-md border border-gray-200 bg-white focus-within:border-blue-500 overflow-hidden cursor-text">
                   <span className="pl-2 pr-1 text-[11px] text-gray-500 select-none whitespace-nowrap bg-white">
@@ -162,6 +179,27 @@ export default function TicketFeesEditor({ value = [], onChange, currency = 'VND
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * ── 2026-11-27 ────────────────────────────────────────────
+ * Thuế suất VAT của riêng dòng dịch vụ. Tiền vé vẫn theo hành trình (chặng
+ * quốc tế 0%), nhưng dịch vụ do đơn vị VN bán thì mặc định 8%; đổi sang 0%
+ * khi dịch vụ thuộc vận tải quốc tế do hãng nước ngoài bán.
+ */
+function VatSelect({ value, onChange, compact }) {
+  const h = compact ? 'h-9' : 'h-10'
+  return (
+    <select value={value} onChange={e => onChange(Number(e.target.value))}
+      title="Thuế suất VAT của dòng dịch vụ này trên hóa đơn"
+      className={`w-full ${h} px-2 py-0 rounded-md border bg-white text-xs font-bold font-mono
+        outline-none focus:border-blue-500
+        ${Number(value) === 0 ? 'border-amber-300 text-amber-700' : 'border-gray-300 text-gray-700'}`}>
+      {[0, 5, 8, 10].map(r => (
+        <option key={r} value={r}>{r}%</option>
+      ))}
+    </select>
   )
 }
 
