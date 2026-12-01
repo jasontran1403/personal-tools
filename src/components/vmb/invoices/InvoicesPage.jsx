@@ -87,7 +87,7 @@ const STATE_STYLES = {
 }
 
 const PAGE_SIZE = 80
-export default function InvoicesPage({ onBack, refreshSignal }) {
+export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLabel }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -120,8 +120,11 @@ export default function InvoicesPage({ onBack, refreshSignal }) {
     const f = dayStart(fromCreated), t = dayEnd(toCreated)
     if (f) p.fromDate = f
     if (t) p.toDate = t
+    if (lockFilter?.companyId != null) p.companyId = lockFilter.companyId
+    if (lockFilter?.passengers?.length) p.passengers = lockFilter.passengers.join('|')
+    else if (lockFilter?.q) p.q = lockFilter.q
     return p
-  }, [fromCreated, toCreated])
+  }, [fromCreated, toCreated, lockFilter])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -303,12 +306,20 @@ export default function InvoicesPage({ onBack, refreshSignal }) {
       <div className="shrink-0 flex items-center gap-3 mb-3">
         <button type="button" onClick={onBack}
           className="px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-700 text-sm font-semibold hover:bg-gray-50 shrink-0 flex items-center gap-1.5">
-          <span className="text-base leading-none">←</span> <span className="hidden sm:inline">Vé máy bay</span>
+          <span className="text-base leading-none">←</span>
+          <span className="hidden sm:inline">{backLabel || (lockFilter ? 'Công nợ' : 'Vé máy bay')}</span>
         </button>
         <div className="min-w-0">
           <div className="text-base font-bold text-gray-900 leading-tight flex items-center gap-2">🧾 Quản lý hóa đơn</div>
           <div className="text-[11px] text-gray-500 leading-tight">{loading ? 'Đang tải…' : `${total}+ hóa đơn`}</div>
         </div>
+        {/* 2026-12-01: đang xem hóa đơn của riêng 1 khách → nêu rõ đang lọc theo ai */}
+        {lockFilter?.label && (
+          <span className="ml-auto min-w-0 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200
+            text-indigo-700 text-[11px] font-semibold truncate" title={lockFilter.label}>
+            Lọc theo: {lockFilter.label}
+          </span>
+        )}
       </div>
 
       {/* Toolbar lọc */}

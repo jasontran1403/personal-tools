@@ -10,62 +10,91 @@ import PassengersTab from '../components/vmb/PassengersTab'
 import CustomersTab  from '../components/vmb/Customerstab'
 import LookupTab    from '../components/vmb/LookupTab'
 import TodoTab      from '../components/vmb/TodoTab'
-import PdfTab       from '../components/vmb/pdf/PdfTab'
+import UtilsTab     from '../components/vmb/UtilsTab'
+import MailTab      from '../components/vmb/mail/MailTab'
+import CalendarTab  from '../components/vmb/calendar/CalendarTab'
 import FinanceTab   from '../components/vmb/finance/FinanceTab'
-import OfficeWorkspace from '../components/office/OfficeWorkspace'
-import FilesBrowser    from '../components/files/FilesBrowser'
 import InvoicesPage    from '../components/vmb/invoices/InvoicesPage'
 import useTodayTaskStats from '../hooks/useTodayTaskStats'
+import useMailNotifier from '../hooks/useMailNotifier'
 
-/**
- * Trang /vmb — version 2026-11-16.
- *
- * ── Thay đổi so với bản trước ───────────────────────────────
- * • Tabs cũ → Navbar (desktop hiển thị hàng tab, mobile thu lại thành burger).
- * • Thêm tab "Tài chính".
- * • Bỏ nút "← Về Tools" (desktop lẫn mobile).
- * • Mobile: giữ nút theme sáng/tối/auto ở dòng đầu, kế bên icon burger.
- *   Mục Đăng xuất chuyển vào trong menu burger.
- */
 const BASE_TABS = [
   { key: 'tickets',     label: 'Vé máy bay',  icon: '✈️' },
-  { key: 'customers',   label: 'Khách hàng',  icon: '🏢' },
-  { key: 'passengers',  label: 'Thông tin',   icon: '👥' },
+  { key: 'passengers',  label: 'Khách hàng',  icon: '👥' },
+  { key: 'customers',   label: 'Công nợ',     icon: '🏢' },
   { key: 'finance',     label: 'Tài chính',   icon: '💰' },
   { key: 'lookup',      label: 'Tra cứu',     icon: '🔎' },
-  { key: 'pdf',         label: 'Pdf',         icon: '📄' },
-  { key: 'office',      label: 'Office',      icon: '📊' },
-  { key: 'files',       label: 'Tệp',         icon: '📁' },
+  { key: 'mail',        label: 'Mail',        icon: '✉️' },
+  { key: 'calendar',    label: 'Lịch',        icon: '📅' },
   { key: 'todo',        label: 'Todo',        icon: '📋' },
+  { key: 'utils',       label: 'Tiện ích',    icon: '🧰' },
 ]
+
+const LEGACY_TAB = { pdf: ['utils', 'pdf'], office: ['utils', 'office'], files: ['utils', 'files'] }
 
 export default function VmbPage() {
   const [params, setParams] = useSearchParams()
-  const tab = BASE_TABS.some(t => t.key === params.get('tab')) ? params.get('tab') : 'tickets'
+  const rawTab = params.get('tab')
+  const legacy = LEGACY_TAB[rawTab]
+  const tab = BASE_TABS.some(t => t.key === rawTab) ? rawTab : (legacy ? legacy[0] : 'tickets')
   const { auth, logout } = useToolsAuth()
+
+  useEffect(() => {
+    if (!legacy) return
+    const next = new URLSearchParams(params)
+    next.set('tab', legacy[0])
+    next.set('u', legacy[1])
+    setParams(next, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawTab])
 
   const [invoicesOpen, setInvoicesOpen]       = useState(false)
   const [invoicesMounted, setInvoicesMounted] = useState(false)
   const [invReload, setInvReload]   = useState(0)
   const [tickReload, setTickReload] = useState(0)
 
+  const [debtInvoice, setDebtInvoice] = useState(null)
+  const [debtInvOpen, setDebtInvOpen] = useState(false)
+
   const openInvoices = () => { setInvoicesMounted(true); setInvoicesOpen(true); setInvReload(x => x + 1) }
   const closeInvoices = () => { setInvoicesOpen(false); setTickReload(x => x + 1) }
 
+  const openCustomerInvoices = (row) => {
+    if (!row.isWalkIn) {
+      setDebtInvoice({ companyId: row.companyId, label: row.name })
+    } else {
+      const names = row.isGroup ? row.members.map(m => m.name) : [row.name]
+      const passengers = [...new Set(
+        [...names, ...(row.paxNames || [])]
+          .map(n => String(n || '').trim())
+          .filter(Boolean),
+      )]
+      setDebtInvoice({
+        passengers,
+        label: row.isGroup
+          ? `Đoàn · ${names.join(', ')}`
+          : `Khách lẻ · ${row.name}`,
+      })
+    }
+    setDebtInvOpen(true)
+  }
+  const closeCustomerInvoices = () => setDebtInvOpen(false)
+
   useEffect(() => {
-    const on = tab === 'tickets' && invoicesOpen
+    const on = (tab === 'tickets' && invoicesOpen) || (tab === 'customers' && debtInvOpen)
     document.body.classList.toggle('vmb-invoices-open', on)
     return () => document.body.classList.remove('vmb-invoices-open')
-  }, [tab, invoicesOpen])
+  }, [tab, invoicesOpen, debtInvOpen])
 
   const setTab = (k) => {
     const next = new URLSearchParams(params)
     next.set('tab', k)
+    if (k !== 'utils') next.delete('u')
     setParams(next, { replace: true })
     setInvoicesOpen(false)
+    setDebtInvOpen(false)
   }
 
-  // Logout flow — giữ confirm giống cũ
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
   const doLogout = () => {
     try { logout() } catch (_) {}
@@ -75,14 +104,17 @@ export default function VmbPage() {
   }
 
   const { pendingCount, countdownLabel, refresh: refreshTaskStats } = useTodayTaskStats()
+  const { unread: mailUnread, setUnread: setMailUnread, signal: mailSignal } = useMailNotifier()
 
   const tabs = useMemo(() => BASE_TABS.map(t => {
-    if (t.key !== 'todo') return t
-    if (!pendingCount) return t
-    const parts = [String(pendingCount)]
-    if (countdownLabel) parts.push(countdownLabel)
-    return { ...t, badge: parts.join(' · ') }
-  }), [pendingCount, countdownLabel])
+    if (t.key === 'todo' && pendingCount) {
+      const parts = [String(pendingCount)]
+      if (countdownLabel) parts.push(countdownLabel)
+      return { ...t, badge: parts.join(' · ') }
+    }
+    if (t.key === 'mail' && mailUnread > 0) return { ...t, badge: String(mailUnread) }
+    return t
+  }), [pendingCount, countdownLabel, mailUnread])
 
   const userName = auth?.displayName || auth?.username || ''
 
@@ -90,23 +122,31 @@ export default function VmbPage() {
     <div className="h-dvh overflow-hidden flex flex-col bg-gradient-to-br from-slate-50 to-blue-50">
       <style>{`body.vmb-invoices-open .vmb-fab{display:none !important}`}</style>
 
-      {/* Header */}
       <header className="shrink-0 z-30 bg-white/80 backdrop-blur-xl border-b border-white/40 shadow-sm">
-        <div className="w-full px-3 sm:px-4 py-2 flex items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="w-full px-3 sm:px-4 py-2 sm:py-0 sm:h-14 flex items-center gap-3">
+          <div className="flex items-center gap-2 shrink-0">
             <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600
               text-white flex items-center justify-center shadow-lg shadow-blue-500/20">
               ✈️
             </span>
-            <div>
+            <div className="hidden md:block">
               <div className="text-sm font-bold text-gray-900 leading-tight">247</div>
               <div className="text-[10px] text-gray-500 leading-tight">Cùng Bay</div>
             </div>
           </div>
 
-          <div className="flex-1" />
+          <div className="hidden sm:flex flex-1 min-w-0 self-stretch items-end">
+            <Navbar
+              tabs={tabs}
+              active={tab}
+              onChange={setTab}
+              onLogout={() => setShowLogoutConfirm(true)}
+              userName={userName}
+            />
+          </div>
 
-          {/* ── Mobile: Theme toggle + Burger (dòng đầu, không có link về Tools) ── */}
+          <div className="flex-1 sm:hidden" />
+
           <div className="flex sm:hidden items-center gap-2">
             <ThemeToggle />
             <Navbar
@@ -118,23 +158,9 @@ export default function VmbPage() {
             />
           </div>
 
-          {/* ── Desktop: UserMenu (gồm theme + avatar đăng xuất) ── */}
-          <div className="hidden sm:flex items-center gap-2">
+          <div className="hidden sm:flex items-center gap-2 shrink-0">
             <UserMenu />
           </div>
-        </div>
-
-        {/* ── Desktop: hàng Navbar ngang ──
-            2026-11-17: bỏ bg-white/85 (không được darkmode override → trắng chói
-            trong theme tối). Để trong suốt cho kế thừa nền header đã theme sẵn. */}
-        <div className="w-full px-3 sm:px-4 hidden sm:block border-t border-gray-200">
-          <Navbar
-            tabs={tabs}
-            active={tab}
-            onChange={setTab}
-            onLogout={() => setShowLogoutConfirm(true)}
-            userName={userName}
-          />
         </div>
       </header>
 
@@ -154,14 +180,40 @@ export default function VmbPage() {
             </div>
           </div>
         )}
-        {tab === 'customers'  && <CustomersTab />}
+
+        {tab === 'customers' && (
+          <div className="relative h-full overflow-hidden">
+            <div
+              className="flex h-full w-[200%] transition-transform duration-300 ease-out"
+              style={{ transform: debtInvOpen ? 'translateX(-50%)' : 'translateX(0)' }}
+            >
+              <div className="w-1/2 h-full min-w-0 overflow-hidden">
+                <CustomersTab onOpenInvoices={openCustomerInvoices} />
+              </div>
+              <div className="w-1/2 h-full min-w-0 overflow-hidden">
+                {debtInvoice && (
+                  <InvoicesPage
+                    key={debtInvoice.label}
+                    onBack={closeCustomerInvoices}
+                    lockFilter={debtInvoice}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {tab === 'passengers' && <PassengersTab />}
         {tab === 'finance'    && <FinanceTab />}
         {tab === 'lookup'     && <LookupTab />}
-        {tab === 'pdf'        && <PdfTab />}
-        {tab === 'office'     && <OfficeWorkspace onNotify={(msg, ok=true) => (ok ? toast.success(msg) : toast.error(msg))} />}
-        {tab === 'files'      && <FilesBrowser    onNotify={(msg, ok=true) => (ok ? toast.success(msg) : toast.error(msg))} />}
+        {tab === 'mail'       && (
+          <MailTab unread={mailUnread} signal={mailSignal} onUnread={setMailUnread} />
+        )}
+        {tab === 'calendar'   && <CalendarTab />}
         {tab === 'todo'       && <TodoTab onTasksChanged={refreshTaskStats} />}
+        {tab === 'utils'      && (
+          <UtilsTab onNotify={(msg, ok = true) => (ok ? toast.success(msg) : toast.error(msg))} />
+        )}
       </main>
 
       {showLogoutConfirm && (
@@ -175,7 +227,6 @@ export default function VmbPage() {
   )
 }
 
-/** Confirm đăng xuất — reuse style cũ trong UserMenu nhưng tách ra để dùng từ Navbar. */
 function LogoutConfirm({ display, onCancel, onConfirm }) {
   useEffect(() => {
     const onKey = e => { if (e.key === 'Escape') onCancel() }

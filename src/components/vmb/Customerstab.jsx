@@ -24,6 +24,7 @@
  * sort theo khoảng cách ngày gần nhất tới hôm nay.
  */
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import toast from 'react-hot-toast'
 import { listBookings, listCompanies, listPassengers, updatePassengerReferrer } from '../../services/vmbApi'
 import { parseAmount, formatMoney, sumTicketFees } from '../../lib/money'
@@ -114,7 +115,7 @@ function loadCustomerMeta() {
   } catch { return {} }
 }
 function saveCustomerMeta(map) {
-  try { localStorage.setItem(META_KEY, JSON.stringify(map)) } catch {}
+  try { localStorage.setItem(META_KEY, JSON.stringify(map)) } catch { }
 }
 function metaOf(map, cid) {
   const raw = map[cid]
@@ -154,34 +155,34 @@ export function vnWeekday(d) {
 // ── 2026-11-07: Màu badge mã hãng ────────────────────────
 //   Fallback: #6B7280 (gray-500) nếu không có code.
 const AIRLINE_COLORS = {
-  VN:  '#0085A1', // Vietnam Airlines
-  SP:  '#D9A52B', // Sun PhuQuoc Airways
-  VU:  '#142B52', // Vietravel
-  BL:  '#003B70', // Pacific Airlines
-  MF:  '#0072BC', // Xiamen Airlines
-  TR:  '#F5C400', // Scoot
-  TK:  '#C8102E', // Turkish Airlines
-  SC:  '#00529B', // Shandong Airlines
-  KE:  '#0066B3', // Korean Air
-  NH:  '#003E7E', // ANA
-  JL:  '#C8102E', // JAL
-  CX:  '#006564', // Cathay Pacific
-  CI:  '#8B1E5A', // China Airlines
-  CZ:  '#0066B3', // China Southern
-  ZH:  '#C8102E', // Shenzhen Airlines
-  BR:  '#008675', // EVA Air
-  QR:  '#5C0632', // Qatar Airways
-  EK:  '#D71920', // Emirates
-  AK:  '#E4002B', // AirAsia
-  K6:  '#00529B', // Air Cambodia (Cambodia Angkor Air)
-  BI:  '#D4AF37', // Royal Brunei
-  MU:  '#C8102E', // China Eastern
-  UA:  '#002F6C', // United
-  TG:  '#5B2C83', // Thai Airways
-  GA:  '#00529B', // Garuda Indonesia
+  VN: '#0085A1', // Vietnam Airlines
+  SP: '#D9A52B', // Sun PhuQuoc Airways
+  VU: '#142B52', // Vietravel
+  BL: '#003B70', // Pacific Airlines
+  MF: '#0072BC', // Xiamen Airlines
+  TR: '#F5C400', // Scoot
+  TK: '#C8102E', // Turkish Airlines
+  SC: '#00529B', // Shandong Airlines
+  KE: '#0066B3', // Korean Air
+  NH: '#003E7E', // ANA
+  JL: '#C8102E', // JAL
+  CX: '#006564', // Cathay Pacific
+  CI: '#8B1E5A', // China Airlines
+  CZ: '#0066B3', // China Southern
+  ZH: '#C8102E', // Shenzhen Airlines
+  BR: '#008675', // EVA Air
+  QR: '#5C0632', // Qatar Airways
+  EK: '#D71920', // Emirates
+  AK: '#E4002B', // AirAsia
+  K6: '#00529B', // Air Cambodia (Cambodia Angkor Air)
+  BI: '#D4AF37', // Royal Brunei
+  MU: '#C8102E', // China Eastern
+  UA: '#002F6C', // United
+  TG: '#5B2C83', // Thai Airways
+  GA: '#00529B', // Garuda Indonesia
   // Alias phổ biến: VJ, QH, VU...
-  VJ:  '#E4002B', // VietJet Air (fallback đỏ VJ phổ biến)
-  QH:  '#142B52', // Bamboo Airways (navy)
+  VJ: '#E4002B', // VietJet Air (fallback đỏ VJ phổ biến)
+  QH: '#142B52', // Bamboo Airways (navy)
 }
 function airlineColor(code) {
   if (!code) return '#6B7280'
@@ -203,7 +204,7 @@ function fmtDMY(v) {
   if (v == null) return '—'
   const d = typeof v === 'number' ? new Date(v) : new Date(v)
   if (isNaN(d.getTime())) return '—'
-  return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
 }
 
 // ── Money helpers ──────────────────────────────────────────
@@ -425,10 +426,10 @@ function DebtAgeBadge({ fromMs }) {
   if (!fromMs) return <span className="text-gray-400 text-xs">—</span>
   const days = Math.max(0, Math.floor((Date.now() - fromMs) / 86400000))
   let cls
-  if (days < 7)       cls = 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
+  if (days < 7) cls = 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
   else if (days < 30) cls = 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
   else if (days < 90) cls = 'bg-orange-100 text-orange-800 ring-1 ring-orange-300'
-  else                cls = 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
+  else cls = 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
   return (
     <span className={`inline-block px-2 py-0.5 rounded font-mono font-bold text-[11px] whitespace-nowrap ${cls}`}>
       {days} ngày
@@ -451,7 +452,7 @@ function DebtDatesBadges({ bookings, fluid = false }) {
   for (const it of items) {
     let kind, date
     if (it.type === 'invoice' && it.issueDate) { kind = 'issue'; date = it.issueDate }
-    else if (it.saleDate)                      { kind = 'sale';  date = it.saleDate  }
+    else if (it.saleDate) { kind = 'sale'; date = it.saleDate }
     else continue
     const dmy = fmtDMY(date)
     const k = `${kind}:${dmy}`
@@ -470,7 +471,7 @@ function DebtDatesBadges({ bookings, fluid = false }) {
     // ml-auto để wrapper flex này được đẩy sát biên phải của cell (vì td
     //   `text-right` chỉ ảnh hưởng inline content).
     <div className={`mt-1 flex flex-wrap gap-1.5 ${fluid ? 'justify-start' : 'ml-auto justify-end'}`}
-         style={fluid ? undefined : { width: 260 }}>
+      style={fluid ? undefined : { width: 260 }}>
       {out.map((x, i) => (
         <span key={i}
           title={x.kind === 'issue'
@@ -501,9 +502,9 @@ function DebtDatesBadges({ bookings, fluid = false }) {
 //   Danh sách VN giữ hardcode, bổ sung dễ.
 // ═══════════════════════════════════════════════════════════
 const VN_AIRPORTS = new Set([
-  'SGN','HAN','DAD','HPH','CXR','DLI','HUI','PQC','VCA','VII',
-  'UIH','BMV','VDH','VCL','TBB','VCS','VKG','DIN','PXU','CAH',
-  'TGH','VDO','VCI','VKS','SQH','THD','HOO',
+  'SGN', 'HAN', 'DAD', 'HPH', 'CXR', 'DLI', 'HUI', 'PQC', 'VCA', 'VII',
+  'UIH', 'BMV', 'VDH', 'VCL', 'TBB', 'VCS', 'VKG', 'DIN', 'PXU', 'CAH',
+  'TGH', 'VDO', 'VCI', 'VKS', 'SQH', 'THD', 'HOO',
 ])
 function isDomesticBooking(b) {
   const segs = b?.segments || []
@@ -521,57 +522,58 @@ function isDomesticBooking(b) {
 //  Component
 // ═══════════════════════════════════════════════════════════
 
-export default function CustomersTab() {
+export default function CustomersTab({ onOpenInvoices }) {
   const [companies, setCompanies] = useState([])
-  const [bookings, setBookings]   = useState([])
+  const [bookings, setBookings] = useState([])
   // 2026-11-08: Danh sách passenger khách-lẻ ĐÃ TẠO. Tab "Khách lẻ" dựng rows
   //   chỉ từ list này + attach dữ liệu từ bookings. Không auto-tạo row cho khách
   //   trong booking mà chưa có record.
   const [walkInPassengers, setWalkInPassengers] = useState([])
-  const [loading, setLoading]     = useState(true)
-  const [q, setQ]                 = useState('')
+  const [loading, setLoading] = useState(true)
+  const [q, setQ] = useState('')
   // 2026-11-07 (rev): filter loại khách — default = Công ty.
-  const [kind, setKind]           = useState('company')  // 'company' | 'walkin'
-  const [sortKey, setSortKey]     = useState('revenue')  // revenue|debt|ticket|iss|date
-  const [sortDir, setSortDir]     = useState('desc')     // asc|desc
+  const [kind, setKind] = useState('company')  // 'company' | 'walkin'
+  const [sortKey, setSortKey] = useState('revenue')  // revenue|debt|ticket|iss|date
+  const [sortDir, setSortDir] = useState('desc')     // asc|desc
   // 2026-11-07 (rev): `meta` giờ gồm dates + notes per company.
-  const [meta, setMeta]           = useState(() => loadCustomerMeta())
-  const [editFor, setEditFor]     = useState(null)   // row cần sửa (có companyId)
+  const [meta, setMeta] = useState(() => loadCustomerMeta())
+  const [editFor, setEditFor] = useState(null)   // row cần sửa (có companyId)
   // 2026-11-07: modal chi tiết công nợ khi click vào số công nợ > 0.
-  const [debtFor, setDebtFor]     = useState(null)   // { row, items }
+  const [debtFor, setDebtFor] = useState(null)   // { row, items }
   // 2026-11-08: modal chi tiết.
   //   mode='referrer'  → click vào tên khách lẻ: chỉ show người giới thiệu.
-  //   mode='revenue'   → click vào cột doanh thu: chỉ show phí xuất vé QT/QN.
+  //   mode='revenue'   → 2026-12-01: click vào cột PHÍ XUẤT VÉ (trước đây là
+  //                      cột doanh thu): chỉ show phí xuất vé QT/QN gần nhất.
   const [detailFor, setDetailFor] = useState(null)   // { row, mode }
   // 2026-11-11: Khoảng ngày (theo ngày bán của booking). Mặc định = TẤT CẢ
   //   thời gian ({ from:'', to:'' }). Chỉ áp cho tiền vé / phí xuất vé / số vé
   //   / doanh thu — công nợ luôn là số HIỆN TẠI.
-  const [range, setRange]         = useState({ from: '', to: '' })
+  const [range, setRange] = useState({ from: '', to: '' })
   const [exporting, setExporting] = useState(false)
   // 2026-11-11 (rev2): modal chọn cách sắp xếp trước khi xuất báo cáo.
-  const [sortPick, setSortPick]   = useState(false)
+  const [sortPick, setSortPick] = useState(false)
   // 2026-11-12: Panel mobile — 'filter' | null (tìm kiếm + khoảng ngày gom modal).
   const [mobilePanel, setMobilePanel] = useState(false)
 
   // Load companies + fetch toàn bộ booking (phân trang).
   useEffect(() => {
     let cancel = false
-    ;(async () => {
-      setLoading(true)
-      try {
-        // 2026-11-17: Lấy toàn bộ booking trong 1 REQUEST duy nhất, chế độ
-        //   COMPACT — BE trả payload gọn (bỏ mặt vé/file/cross-invoice/grandTotal),
-        //   hydrate nhẹ → nhanh hơn nhiều so với bản đầy đủ.
-        const res = await listBookings({ page: 0, size: 2000, compact: true })
-        const all = res.data?.data?.content || []
-        if (!cancel) setBookings(all)
-      } catch (e) {
-        console.error('[customers load bookings]', e)
-        toast.error('Không tải được booking')
-      } finally {
-        if (!cancel) setLoading(false)
-      }
-    })()
+      ; (async () => {
+        setLoading(true)
+        try {
+          // 2026-11-17: Lấy toàn bộ booking trong 1 REQUEST duy nhất, chế độ
+          //   COMPACT — BE trả payload gọn (bỏ mặt vé/file/cross-invoice/grandTotal),
+          //   hydrate nhẹ → nhanh hơn nhiều so với bản đầy đủ.
+          const res = await listBookings({ page: 0, size: 2000, compact: true })
+          const all = res.data?.data?.content || []
+          if (!cancel) setBookings(all)
+        } catch (e) {
+          console.error('[customers load bookings]', e)
+          toast.error('Không tải được booking')
+        } finally {
+          if (!cancel) setLoading(false)
+        }
+      })()
     return () => { cancel = true }
   }, [])
 
@@ -581,24 +583,24 @@ export default function CustomersTab() {
   //   Vẫn reload theo `kind` để lấy data mới sau khi tạo/sửa ở tab khác.
   useEffect(() => {
     let cancel = false
-    ;(async () => {
-      try {
-        const cRes = await listCompanies()
-        if (!cancel) setCompanies(cRes.data?.data || [])
-      } catch (e) {
-        console.error('[customers load companies]', e)
-        toast.error('Không tải được công ty')
-      }
-    })()
-    ;(async () => {
-      try {
-        const pRes = await listPassengers({ walkInOnly: true, size: 500 })
-        if (!cancel) setWalkInPassengers(pRes.data?.data?.content || [])
-      } catch (e) {
-        console.error('[customers load walk-in]', e)
-        toast.error('Không tải được khách lẻ')
-      }
-    })()
+      ; (async () => {
+        try {
+          const cRes = await listCompanies()
+          if (!cancel) setCompanies(cRes.data?.data || [])
+        } catch (e) {
+          console.error('[customers load companies]', e)
+          toast.error('Không tải được công ty')
+        }
+      })()
+      ; (async () => {
+        try {
+          const pRes = await listPassengers({ walkInOnly: true, size: 500 })
+          if (!cancel) setWalkInPassengers(pRes.data?.data?.content || [])
+        } catch (e) {
+          console.error('[customers load walk-in]', e)
+          toast.error('Không tải được khách lẻ')
+        }
+      })()
     return () => { cancel = true }
   }, [kind])
 
@@ -728,8 +730,8 @@ export default function CustomersTab() {
             const paxKey = paxName.replace(/\s+/g, ' ')
             if (paxKey) r.paxNames.add(paxKey)
           }
-          r.ticket  += sums.ticketPrice
-          r.iss     += sums.issuanceFee
+          r.ticket += sums.ticketPrice
+          r.iss += sums.issuanceFee
           r.revenue += sellPrice
         }
         // 2026-11-11: Công nợ theo TỪNG VÉ — vé còn nợ khi hoá đơn (tách) của
@@ -820,11 +822,11 @@ export default function CustomersTab() {
     out.sort((a, b) => {
       let va, vb
       switch (sortKey) {
-        case 'revenue':     va = a.revenue;     vb = b.revenue;     break
-        case 'debt':        va = a.debt;        vb = b.debt;        break
+        case 'revenue': va = a.revenue; vb = b.revenue; break
+        case 'debt': va = a.debt; vb = b.debt; break
         case 'ticketCount': va = a.ticketCount; vb = b.ticketCount; break
-        case 'ticket':      va = a.ticket;      vb = b.ticket;      break
-        case 'iss':         va = a.iss;         vb = b.iss;         break
+        case 'ticket': va = a.ticket; vb = b.ticket; break
+        case 'iss': va = a.iss; vb = b.iss; break
         case 'date':
           va = a.nearestDays; vb = b.nearestDays; break
         default:
@@ -891,9 +893,9 @@ export default function CustomersTab() {
       const sorted = debtOnly
         ? rowsOut.sort((a, b) => (b.debt - a.debt) || a.name.localeCompare(b.name, 'vi'))
         : rowsOut.sort((a, b) => (Number(a.isWalkIn) - Number(b.isWalkIn))
-            || (b[sortKey] - a[sortKey])
-            || (b.revenue - a.revenue)
-            || a.name.localeCompare(b.name, 'vi'))
+          || (b[sortKey] - a[sortKey])
+          || (b.revenue - a.revenue)
+          || a.name.localeCompare(b.name, 'vi'))
       // 2026-11-20 (fix): r.unpaidBookings là list narrowBooking(b, ts) — đã CHỨA
       //   SẴN các vé còn nợ (ts đã được filter qua isTicketUnpaid ở trên).
       //   Nay chỉ cần duyệt .tickets của mỗi narrowed booking là đã đúng vé đang
@@ -1019,19 +1021,17 @@ export default function CustomersTab() {
         {/* ── 2026-11-07: Toggle Công ty / Khách lẻ ── */}
         <div className="inline-flex p-0.5 rounded-lg bg-gray-100 border border-gray-200">
           <button type="button" onClick={() => setKind('company')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
-              kind === 'company'
-                ? 'bg-blue-600 text-white shadow'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}>
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${kind === 'company'
+              ? 'bg-blue-600 text-white shadow'
+              : 'text-gray-600 hover:text-gray-900'
+              }`}>
             🏢 Công ty
           </button>
           <button type="button" onClick={() => setKind('walkin')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
-              kind === 'walkin'
-                ? 'bg-amber-500 text-white shadow'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}>
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${kind === 'walkin'
+              ? 'bg-amber-500 text-white shadow'
+              : 'text-gray-600 hover:text-gray-900'
+              }`}>
             👤 Khách lẻ
           </button>
         </div>
@@ -1078,7 +1078,7 @@ export default function CustomersTab() {
                 Tên khách hàng
               </th>
               <SortH k="ticket" align="right">Tổng tiền vé</SortH>
-              <SortH k="iss"    align="right">Tổng phí xuất vé</SortH>
+              <SortH k="iss" align="right">Tổng phí xuất vé</SortH>
               <SortH k="revenue" align="right">Tổng doanh thu</SortH>
               <SortH k="debt" align="right">Công nợ hiện tại</SortH>
               <SortH k="date" align="right">Ngày sắp tới</SortH>
@@ -1099,7 +1099,13 @@ export default function CustomersTab() {
                 </td>
                 <td className="px-3 py-3.5 text-right font-mono tabular-nums">{formatMoney(r.ticket, 'VND', { withUnit: false })}</td>
                 <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
-                  {formatMoney(r.iss, 'VND', { withUnit: false })}
+                  {/* 2026-12-01: phí xuất vé QT/QN gần nhất chuyển sang click ở ĐÂY. */}
+                  <button type="button"
+                    onClick={() => setDetailFor({ row: r, mode: 'revenue' })}
+                    title="Click để xem phí xuất vé Quốc tế / Quốc nội gần nhất"
+                    className="hover:bg-blue-50 rounded px-1 -mx-1 cursor-pointer underline decoration-dotted decoration-blue-300">
+                    {formatMoney(r.iss, 'VND', { withUnit: false })}
+                  </button>
                   {/* 2026-11-08 (rev2): gộp số vé đã mua vào trong ngoặc, sau phí xuất vé. */}
                   <span className="ml-1 text-[11px] font-sans text-blue-700 font-semibold">
                     ({r.ticketCount} vé)
@@ -1107,8 +1113,8 @@ export default function CustomersTab() {
                 </td>
                 <td className="px-3 py-3.5 text-right font-mono tabular-nums font-bold text-emerald-700">
                   <button type="button"
-                    onClick={() => setDetailFor({ row: r, mode: 'revenue' })}
-                    title="Click để xem phí xuất vé Quốc tế / Quốc nội gần nhất"
+                    onClick={() => onOpenInvoices?.(r)}
+                    title="Click để xem hóa đơn của khách hàng này (mới nhất trước)"
                     className="hover:bg-emerald-50 rounded px-1 -mx-1 cursor-pointer underline decoration-dotted decoration-emerald-300">
                     {formatMoney(r.revenue, 'VND', { withUnit: false })}
                   </button>
@@ -1164,7 +1170,8 @@ export default function CustomersTab() {
         ) : filtered.map(r => (
           <MobileCustomerCard key={r.key} r={r}
             onMeta={setEditFor}
-            onRevenue={() => setDetailFor({ row: r, mode: 'revenue' })}
+            onFees={() => setDetailFor({ row: r, mode: 'revenue' })}
+            onRevenue={() => onOpenInvoices?.(r)}
             onDebt={() => setDebtFor(r)} />
         ))}
       </div>
@@ -1199,13 +1206,11 @@ export default function CustomersTab() {
               <div className="text-xs font-semibold text-gray-600 mb-1">Loại khách</div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setKind('company')}
-                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold border ${
-                    kind === 'company' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-300'}`}>
+                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold border ${kind === 'company' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-300'}`}>
                   🏢 Công ty
                 </button>
                 <button type="button" onClick={() => setKind('walkin')}
-                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold border ${
-                    kind === 'walkin' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-600 border-gray-300'}`}>
+                  className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold border ${kind === 'walkin' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-600 border-gray-300'}`}>
                   👤 Khách lẻ
                 </button>
               </div>
@@ -1267,15 +1272,23 @@ export default function CustomersTab() {
 //    sắp xếp theo kiểu đó (cao → thấp), riêng từng nhóm công ty / khách lẻ.
 // ═══════════════════════════════════════════════════════════
 const REPORT_SORTS = [
-  { key: 'revenue', icon: '🎫', label: 'Tổng tiền vé đã mua (cao đến thấp)',
-    hint: 'Khách mua nhiều tiền vé nhất đứng đầu.' },
-  { key: 'iss',     icon: '🧾', label: 'Tổng phí xuất vé đã thu (cao đến thấp)',
-    hint: 'Khách đóng nhiều phí xuất vé nhất đứng đầu.' },
-  { key: 'debt',    icon: '💰', label: 'Công nợ (cao đến thấp)',
-    hint: 'Khách còn nợ nhiều nhất đứng đầu.' },
+  {
+    key: 'revenue', icon: '🎫', label: 'Tổng tiền vé đã mua (cao đến thấp)',
+    hint: 'Khách mua nhiều tiền vé nhất đứng đầu.'
+  },
+  {
+    key: 'iss', icon: '🧾', label: 'Tổng phí xuất vé đã thu (cao đến thấp)',
+    hint: 'Khách đóng nhiều phí xuất vé nhất đứng đầu.'
+  },
+  {
+    key: 'debt', icon: '💰', label: 'Công nợ (cao đến thấp)',
+    hint: 'Khách còn nợ nhiều nhất đứng đầu.'
+  },
   // 2026-11-20: Option thứ 4 — báo cáo công nợ (chỉ data khách còn nợ).
-  { key: 'debt-only', icon: '📋', label: 'Báo cáo công nợ (chỉ khách còn nợ)',
-    hint: 'Chỉ liệt kê khách còn công nợ. Bỏ các card tổng; cột gọn.' },
+  {
+    key: 'debt-only', icon: '📋', label: 'Báo cáo công nợ (chỉ khách còn nợ)',
+    hint: 'Chỉ liệt kê khách còn công nợ. Bỏ các card tổng; cột gọn.'
+  },
 ]
 
 function ReportSortModal({ onClose, onPick }) {
@@ -1312,7 +1325,7 @@ function ReportSortModal({ onClose, onPick }) {
  * 2026-11-12: Card khách hàng cho MOBILE — thay 1 dòng bảng. Giữ nguyên các
  *   hành động: bấm tên → meta; doanh thu → chi tiết; công nợ → chi tiết nợ.
  */
-function MobileCustomerCard({ r, onMeta, onRevenue, onDebt }) {
+function MobileCustomerCard({ r, onMeta, onFees, onRevenue, onDebt }) {
   // 2026-11-12: có công nợ → nền cam nhạt; hết nợ → trắng.
   const toneCls = r.debt > 0 ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-200'
   return (
@@ -1326,7 +1339,10 @@ function MobileCustomerCard({ r, onMeta, onRevenue, onDebt }) {
         </div>
         <div className="text-right">
           <div className="text-[10px] uppercase tracking-wide text-gray-400">Phí xuất vé <span className="text-blue-700 font-semibold">({r.ticketCount} vé)</span></div>
-          <div className="font-mono tabular-nums font-bold text-gray-800 text-sm">{formatMoney(r.iss, 'VND', { withUnit: false })}</div>
+          <button type="button" onClick={onFees}
+            className="font-mono tabular-nums font-bold text-gray-800 text-sm underline decoration-dotted decoration-blue-300">
+            {formatMoney(r.iss, 'VND', { withUnit: false })}
+          </button>
         </div>
         <div>
           <div className="text-[10px] uppercase tracking-wide text-gray-400">Doanh thu</div>
@@ -1369,9 +1385,9 @@ function MobileCustomerCard({ r, onMeta, onRevenue, onDebt }) {
 
 function StatTile({ label, value, sub, tone = 'slate', align = 'left' }) {
   const toneCls = {
-    slate:   'text-gray-900',
+    slate: 'text-gray-900',
     emerald: 'text-emerald-700',
-    rose:    'text-rose-700',
+    rose: 'text-rose-700',
   }[tone] || 'text-gray-900'
   // 2026-11-12: canh phải chỉ trên MOBILE (desktop giữ nguyên canh trái).
   const alignCls = align === 'right' ? 'text-right sm:text-left' : ''
@@ -1493,11 +1509,11 @@ function CustomerMetaModal({ customer, initialDates, initialNotes, onClose, onSa
 
   // Form thêm ngày
   const [dLabel, setDLabel] = useState('')
-  const [dDay, setDDay]     = useState('')
+  const [dDay, setDDay] = useState('')
   const [dMonth, setDMonth] = useState('')
-  const [dYear, setDYear]   = useState('')   // optional
+  const [dYear, setDYear] = useState('')   // optional
   // Form thêm note
-  const [nText, setNText]   = useState('')
+  const [nText, setNText] = useState('')
   // Inline edit state
   const [editingDateId, setEditingDateId] = useState(null)
   const [editingNoteId, setEditingNoteId] = useState(null)
@@ -1531,7 +1547,7 @@ function CustomerMetaModal({ customer, initialDates, initialNotes, onClose, onSa
   const removeNote = (id) => setNotes(l => l.filter(x => x.id !== id))
   const updateNote = (id, patch) => setNotes(l => l.map(x => x.id === id ? { ...x, ...patch } : x))
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={onClose} />
       {/* 2026-11-08 (rev4): Nền slate-100 (tối hơn trắng) — darkmode remap sang
@@ -1564,37 +1580,31 @@ function CustomerMetaModal({ customer, initialDates, initialNotes, onClose, onSa
         <div className="shrink-0 px-6 pt-4">
           <div className="inline-flex p-1 rounded-xl bg-slate-200 border border-slate-300">
             <button onClick={() => setPanel('notes')}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${
-                panel === 'notes'
-                  ? 'bg-white shadow text-amber-700'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}>
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${panel === 'notes'
+                ? 'bg-white shadow text-amber-700'
+                : 'text-slate-500 hover:text-slate-800'
+                }`}>
               <span>📝</span> Ghi chú
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                panel === 'notes' ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-600'
-              }`}>{notes.length}</span>
+              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${panel === 'notes' ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-600'
+                }`}>{notes.length}</span>
             </button>
             <button onClick={() => setPanel('dates')}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${
-                panel === 'dates'
-                  ? 'bg-white shadow text-indigo-700'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}>
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${panel === 'dates'
+                ? 'bg-white shadow text-indigo-700'
+                : 'text-slate-500 hover:text-slate-800'
+                }`}>
               <span>📅</span> Ngày quan trọng
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                panel === 'dates' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-600'
-              }`}>{dates.length}</span>
+              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${panel === 'dates' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-600'
+                }`}>{dates.length}</span>
             </button>
             <button onClick={() => setPanel('tickets')}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${
-                panel === 'tickets'
-                  ? 'bg-white shadow text-emerald-700'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}>
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition flex items-center gap-2 ${panel === 'tickets'
+                ? 'bg-white shadow text-emerald-700'
+                : 'text-slate-500 hover:text-slate-800'
+                }`}>
               <span>🎫</span> Lịch sử đặt vé
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                panel === 'tickets' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-              }`}>{(customer.history || []).length}</span>
+              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${panel === 'tickets' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                }`}>{(customer.history || []).length}</span>
             </button>
           </div>
         </div>
@@ -1636,7 +1646,8 @@ function CustomerMetaModal({ customer, initialDates, initialNotes, onClose, onSa
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -1803,9 +1814,9 @@ function fmtDateDMY(d) {
 
 function DateEditRow({ value, onSave, onCancel }) {
   const [label, setLabel] = useState(value.label)
-  const [day, setDay]     = useState(String(value.day))
+  const [day, setDay] = useState(String(value.day))
   const [month, setMonth] = useState(String(value.month))
-  const [year, setYear]   = useState(value.year ? String(value.year) : '')
+  const [year, setYear] = useState(value.year ? String(value.year) : '')
   const only = (max) => (e) => {
     const s = e.target.value.replace(/\D/g, '').slice(0, max)
     return s
@@ -1878,7 +1889,7 @@ function DebtDetailModal({ row, onClose }) {
   const items = useMemo(() => buildDebtItems(row.unpaidBookings || []), [row])
   const total = useMemo(() => items.reduce((s, x) => s + x.amount, 0), [items])
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={onClose} />
       <div className="relative w-[80dvw] max-h-[80dvh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden ring-1 ring-black/5">
@@ -2042,7 +2053,8 @@ function DebtDetailModal({ row, onClose }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -2055,7 +2067,7 @@ function buildBookingRoute(segments) {
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i]
     const from = s.fromCode || '?'
-    const to   = s.toCode   || '?'
+    const to = s.toCode || '?'
     if (i === 0) { out = from + to; continue }
     const prev = segs[i - 1]
     if ((prev.toCode || '') === from) out += to
@@ -2125,8 +2137,10 @@ function buildDebtItems(bookings) {
       const key = inv.id != null ? `i${inv.id}` : `n:${(inv.invoiceNumbers || '').trim()}`
       let g = invGroups.get(key)
       if (!g) {
-        g = { numbers: (inv.invoiceNumbers || '').trim(), issueDate: invoiceIssuedAt(inv),
-              ticketIds: new Set(), firstBookingIdx: bIdx }
+        g = {
+          numbers: (inv.invoiceNumbers || '').trim(), issueDate: invoiceIssuedAt(inv),
+          ticketIds: new Set(), firstBookingIdx: bIdx
+        }
         invGroups.set(key, g)
       } else {
         const d = invoiceIssuedAt(inv)
@@ -2232,7 +2246,7 @@ function RevenueDetailModal({ row, mode = 'revenue', onClose, onReferrerSaved })
   const isReferrer = mode === 'referrer'
   const title = isReferrer ? 'Thông tin khách lẻ' : 'Chi tiết doanh thu'
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={onClose} />
       <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden ring-1 ring-black/5">
@@ -2259,7 +2273,8 @@ function RevenueDetailModal({ row, mode = 'revenue', onClose, onReferrerSaved })
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -2271,8 +2286,8 @@ function RevenueDetailModal({ row, mode = 'revenue', onClose, onReferrerSaved })
  */
 function ReferrerEditor({ row, onSaved }) {
   const [editing, setEditing] = useState(false)
-  const [value, setValue]     = useState(row.referrerName || '')
-  const [busy, setBusy]       = useState(false)
+  const [value, setValue] = useState(row.referrerName || '')
+  const [busy, setBusy] = useState(false)
 
   const save = async () => {
     if (!row.passengerId) {
@@ -2354,15 +2369,15 @@ function FeeBreakdownCard({ title, info, tone }) {
   // Chọn 700/800: darkmode.css có remap các mức này nên hiển thị tốt ở cả 2 theme.
   const toneMap = {
     indigo: {
-      bg:    'bg-indigo-50 border-indigo-200',
+      bg: 'bg-indigo-50 border-indigo-200',
       label: 'text-indigo-700',
-      body:  'text-indigo-800',
+      body: 'text-indigo-800',
       muted: 'text-indigo-700',
     },
     emerald: {
-      bg:    'bg-emerald-50 border-emerald-200',
+      bg: 'bg-emerald-50 border-emerald-200',
       label: 'text-emerald-700',
-      body:  'text-emerald-800',
+      body: 'text-emerald-800',
       muted: 'text-emerald-700',
     },
   }
