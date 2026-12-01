@@ -324,14 +324,14 @@ function buildDeleteMessage(c, tree) {
 function normalizeText(s) {
   return String(s ?? '')
     .normalize('NFD')
-    .replace(/\\p{M}/gu, '')
+    .replace(/\p{M}/gu, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
-    .replace(/\\s+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
 }
 
-const digitsOf = s => String(s ?? '').replace(/\\D/g, '')
+const digitsOf = s => String(s ?? '').replace(/\D/g, '')
 
 /**
  * Chuẩn bị một chuỗi để so khớp: bản bỏ dấu, bản bỏ luôn khoảng trắng và dấu
@@ -387,7 +387,7 @@ function companyScorer(c) {
   return (needle, wordStartOnly) => {
     // Chỉ tra MST / SĐT khi từ khóa toàn số — "xyz123" mà khớp MST chứa 123 thì vô lý
     let best = 0
-    if (/^\\d{3,}$/.test(needle)) {
+    if (/^\d{3,}$/.test(needle)) {
       if (tax.startsWith(needle)) best = 1050
       else if (tax.includes(needle)) best = 880
       else if (phone.includes(needle)) best = 820
