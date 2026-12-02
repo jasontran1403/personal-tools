@@ -352,15 +352,19 @@ function filesForProof(booking, ticket) {
 }
 
 function filesForFace(booking, ticket) {
-  // TicketFile theo cờ sharedTicketFace
-  if (booking.sharedTicketFace) {
-    return booking.bookingFace
-      ? [{ url: booking.bookingFace.url, originalName: booking.bookingFace.originalName, contentType: booking.bookingFace.contentType }]
-      : []
-  }
-  return ticket.ticketFace
-    ? [{ url: ticket.ticketFace.url, originalName: ticket.ticketFace.originalName, contentType: ticket.ticketFace.contentType }]
-    : []
+  // TicketFile theo cờ sharedTicketFace. 2026-12-02: mỗi scope có thể nhiều
+  // file (vé đi, vé về…) — lấy hết chứ không chỉ file đầu.
+  const list = booking.sharedTicketFace
+    ? faceList(booking.bookingFaces, booking.bookingFace)
+    : faceList(ticket.ticketFaces, ticket.ticketFace)
+  return list.map(f => ({
+    url: f.url, originalName: f.originalName, contentType: f.contentType,
+  }))
+}
+
+function faceList(list, single) {
+  if (Array.isArray(list) && list.length) return list
+  return single ? [single] : []
 }
 
 /**

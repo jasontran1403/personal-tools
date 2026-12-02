@@ -2,7 +2,7 @@
 import { useSearchParams } from 'react-router-dom'
 import PdfEditor from './pdf/PdfEditor'
 import ImageToPdfScanner from './pdf/ImageToPdfScanner'
-import ImageEditor from './pdf/ImageEditor'
+import ImageTools from './pdf/ImageTools'
 import OfficeWorkspace from '../office/OfficeWorkspace'
 import FilesBrowser from '../files/FilesBrowser'
 
@@ -14,7 +14,7 @@ import FilesBrowser from '../files/FilesBrowser'
  *
  *   🖊️ Sửa PDF   — che thông tin, xoá trang, xuất PDF mới   (PdfEditor)
  *   📸 Scan ảnh   — ảnh chụp → PDF phẳng                      (ImageToPdfScanner)
- *   🎨 Sửa ảnh    — tách nền, xuất PNG trong suốt             (ImageEditor)
+ *   🎨 Sửa ảnh    — tách nền · ghép nhiều ảnh thành một           (ImageTools)
  *   📊 Office     — mở / sửa xlsx · docx · csv                (OfficeWorkspace)
  *   📁 Tệp        — kho file của hệ thống                     (FilesBrowser)
  *
@@ -67,7 +67,7 @@ export default function UtilsTab({ onNotify }) {
       <div className={`flex-1 min-h-0 ${sub === 'office' ? 'overflow-hidden' : 'overflow-auto'}`}>
         {sub === 'pdf'    && <PdfEditor />}
         {sub === 'scan'   && <ImageToPdfScanner />}
-        {sub === 'image'  && <ImageEditor />}
+        {sub === 'image'  && <ImageTools />}
         {sub === 'office' && <OfficeWorkspace onNotify={onNotify} />}
         {sub === 'files'  && <FilesBrowser onNotify={onNotify} />}
       </div>

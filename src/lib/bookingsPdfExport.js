@@ -517,27 +517,29 @@ function buildRows(bookings) {
 // ── Header của bảng ────────────────────────────────────────
 
 function tableHeader() {
-  const h = (text) => ({
+  const h = (text, alignment = 'center') => ({
     text,
     bold: true,
     fontSize: 8,
     color: COLOR_HEADER_TEXT,
     fillColor: COLOR_HEADER,
-    alignment: 'center',
+    alignment,
   })
+  // Cột tiền canh phải cả ở tiêu đề cho thẳng hàng với con số bên dưới.
+  // Riêng "Các loại phí" giữ canh giữa vì ô quá hẹp.
+  const r = (text) => h(text, 'right')
   return [
-    // 2026-11-07 (rev): Bỏ cột "Khách hàng" — gộp vào "Loại/Hãng".
     h('Loại/Hãng'),
     h('Mã BK'),
     h('Hành khách'),
     h('Hành trình'),
-    h('Giá gốc'),
-    h('Phí thu hộ'),
+    r('Giá gốc'),
+    r('Phí thu hộ'),
     h('Các loại phí'),
-    h('Thành tiền vé'),
-    h('Phí xuất vé'),
-    h('Giá bán'),
-    h('Tổng booking\n(quy đổi VNĐ)'),
+    r('Thành tiền vé'),
+    r('Phí xuất vé'),
+    r('Giá bán'),
+    r('Tổng booking\n(quy đổi VNĐ)'),
     h('Ghi chú'),
   ]
 }
@@ -590,7 +592,7 @@ function formatDateRangeText(fromMs, toMs) {
  * Sinh và tải PDF báo cáo.
  * @param {Object} filterParams  {q?, fromSale?, toSale?} y hệt UI
  */
-export async function exportBookingsReport(filterParams, { onProgress } = {}) {
+export async function exportBookingsReport(filterParams, { onProgress, format = 'pdf' } = {}) {
   const bookings = await fetchAllBookings(filterParams, onProgress)
   if (bookings.length === 0) throw new Error('Không có booking nào để xuất')
 
@@ -668,6 +670,23 @@ export async function exportBookingsReport(filterParams, { onProgress } = {}) {
     },
   }
 
+  const baseName = `bao-cao-ve-${fmtDate(fromMs || Date.now())}-${fmtDate(toMs || Date.now())}`
+    .replace(/\//g, '-')
+
+  // ── PNG: một ảnh dài, header in một lần, không sang trang ──
+  if (format === 'png') {
+    const { downloadTablePng } = await import('./reportPngExport')
+    await downloadTablePng({
+      title: 'DANH SÁCH',
+      subtitle: dateRange,
+      footer: `Xuất lúc ${new Date().toLocaleString('vi-VN')}  ·  ${bookings.length} booking`,
+      body,
+      widths,
+      tableWidthPt: 802,
+    }, `${baseName}.png`)
+    return { bookings, fromMs, toMs }
+  }
+
   // Dynamic import pdfmake để tránh nặng khi chưa dùng
   const pdfMakeMod = await import('pdfmake/build/pdfmake')
   const vfsMod = await import('pdfmake/build/vfs_fonts')
@@ -688,8 +707,7 @@ export async function exportBookingsReport(filterParams, { onProgress } = {}) {
     ?? vfsMod
   pdfMake.vfs = vfs
 
-  const filename = `bao-cao-ve-${fmtDate(fromMs || Date.now())}-${fmtDate(toMs || Date.now())}.pdf`
-    .replace(/\//g, '-')
+  const filename = `${baseName}.pdf`
 
   // ── 2026-09-25 v2: DÙNG pdfMake.download() (như gốc) ──────────────────
   // v1 đã thử showSaveFilePicker({ startIn: 'desktop' }) cho UX "mở dialog
@@ -910,7 +928,7 @@ export async function downloadDraftInvoices(bookings, { onProgress } = {}) {
   return { total: jobs.length, done: blobs.length, errors, zipped: true, zipName }
 }
 
-function saveBlobFile(blob, filename) {
+export function saveBlobFile(blob, filename) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

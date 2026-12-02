@@ -35,6 +35,7 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
   const [rotate, setRotate] = useState(0)
   const [pan, setPan]     = useState({ x: 0, y: 0 })
   const dragRef = useRef(null)
+  const stageRef = useRef(null)
 
   const zoomIn  = () => setScale(s => Math.min(6, s * 1.2))
   const zoomOut = () => setScale(s => Math.max(0.15, s / 1.2))
@@ -56,14 +57,24 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
     return () => document.removeEventListener('keydown', onKey)
   }, [onClose, embedded])
 
-  const onWheel = (e) => {
-    if (isPdf) return
-    e.preventDefault()
-    setScale(s => {
+  /**
+   * React gắn listener wheel ở gốc cây theo kiểu passive, preventDefault bên
+   * trong onWheel không có tác dụng nên trang phía sau vẫn cuộn theo. Phải tự
+   * gắn listener với passive: false ngay trên khung ảnh thì con lăn mới chỉ
+   * phóng to thu nhỏ mà không kéo cả modal.
+   */
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || isPdf) return
+    const onWheel = (e) => {
+      e.preventDefault()
+      e.stopPropagation()
       const delta = e.deltaY < 0 ? 1.1 : 1 / 1.1
-      return Math.max(0.15, Math.min(6, s * delta))
-    })
-  }
+      setScale(s => Math.max(0.15, Math.min(6, s * delta)))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [isPdf])
 
   const onMouseDown = (e) => {
     if (isPdf || scale <= 1) return
@@ -136,8 +147,9 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
       )}
 
       {/* Preview area */}
-      <div className="flex-1 overflow-hidden flex items-center justify-center select-none"
-        onWheel={onWheel}>
+      <div ref={stageRef}
+        className="flex-1 overflow-hidden flex items-center justify-center select-none"
+        style={{ overscrollBehavior: 'contain' }}>
         {!src ? (
           <div className="text-white/60 text-sm">Không có file để hiển thị</div>
         ) : isPdf ? (

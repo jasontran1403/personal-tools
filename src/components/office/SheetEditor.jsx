@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import {
   Engine, cellKey, cellLabel, colToLetter, formatValue, isError, addressOf,
 } from '../../lib/formulaEngine'
-import { parseClipboardTable, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT } from '../../lib/sheetIO'
+import { parseClipboardTable, autoFit, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT } from '../../lib/sheetIO'
 
 /**
  * Lưới bảng tính sửa được — kiểu Google Sheets.
@@ -21,6 +21,9 @@ const WRAP_LINE_H = 18
 const HEADER_H = 30
 const ROW_LABEL_W = 52
 const OVERSCAN = 6          // số dòng vẽ dư trên/dưới khung nhìn
+
+const EMPTY_MERGES = []
+const EMPTY_FREEZE = { rows: 0, cols: 0 }
 
 const PALETTE = [
   '#ffffff', '#fef2f2', '#fff7ed', '#fefce8', '#f0fdf4',
@@ -43,6 +46,9 @@ export default function SheetEditor({
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportH, setViewportH] = useState(600)
   const [showColors, setShowColors] = useState(false)
+  const [showBorders, setShowBorders] = useState(false)
+  const [showFreeze, setShowFreeze] = useState(false)
+  const [showFx, setShowFx] = useState(false)
 
   const scrollRef = useRef(null)
   const editRef   = useRef(null)
@@ -65,6 +71,10 @@ export default function SheetEditor({
     () => new Engine((r, c) => sheet.cells[cellKey(r, c)]?.v ?? null),
     [sheet.cells]
   )
+
+  const freeze = sheet.freeze || EMPTY_FREEZE
+  const frozenRows = Math.min(freeze.rows || 0, sheet.rows)
+  const frozenCols = Math.min(freeze.cols || 0, sheet.cols)
 
   const widthOf = useCallback(
     c => sheet.colWidths[c] || DEFAULT_COL_WIDTH,
@@ -108,9 +118,13 @@ export default function SheetEditor({
     return ans
   }, [rowOffsets, sheet.rows])
 
+  // Các dòng cố định nằm trong một dải dính riêng phía trên, nên phần cuộn
+  // bắt đầu sau chúng và mọi vị trí dòng đều trừ đi chiều cao dải đó.
+  const frozenH = rowOffsets[frozenRows] || 0
+
   // ── Chỉ vẽ phần đang nhìn thấy ──────────────────────────────────
-  const firstRow = Math.max(0, rowAt(scrollTop) - OVERSCAN)
-  const lastRow  = Math.min(sheet.rows - 1, rowAt(scrollTop + viewportH) + OVERSCAN)
+  const firstRow = Math.max(frozenRows, rowAt(scrollTop + frozenH) - OVERSCAN)
+  const lastRow  = Math.min(sheet.rows - 1, rowAt(scrollTop + frozenH + viewportH) + OVERSCAN)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -174,6 +188,128 @@ export default function SheetEditor({
     r >= bounds.r1 && r <= bounds.r2 && c >= bounds.c1 && c <= bounds.c2
 
   const selectedCount = (bounds.r2 - bounds.r1 + 1) * (bounds.c2 - bounds.c1 + 1)
+
+  // ── Gộp ô ────────────────────────────────────────────────────
+  // Mỗi ô bị phủ đều trỏ về cùng một bản ghi vùng gộp, tra O(1) lúc vẽ.
+  const merges = sheet.merges || EMPTY_MERGES
+
+  const mergeMap = useMemo(() => {
+    const map = new Map()
+    for (const m of merges) {
+      for (let r = m.r1; r <= m.r2; r++)
+        for (let c = m.c1; c <= m.c2; c++) map.set(cellKey(r, c), m)
+    }
+    return map
+  }, [merges])
+
+  const mergeAt = (r, c) => mergeMap.get(cellKey(r, c))
+
+  const outsideSelection = m =>
+    m.r2 < bounds.r1 || m.r1 > bounds.r2 || m.c2 < bounds.c1 || m.c1 > bounds.c2
+
+  const toggleMerge = () => {
+    if (readOnly) return
+    const kept = merges.filter(outsideSelection)
+    if (kept.length !== merges.length) {
+      onChange({ ...sheet, merges: kept })
+      return
+    }
+    if (selectedCount < 2) return
+    onChange({
+      ...sheet,
+      merges: [...kept, { r1: bounds.r1, c1: bounds.c1, r2: bounds.r2, c2: bounds.c2 }],
+    })
+  }
+
+  const mergedHere = !!mergeAt(sel.r, sel.c)
+
+  // ── Viền ô ───────────────────────────────────────────────────
+  const applyBorder = kind => {
+    const updates = []
+    for (let r = bounds.r1; r <= bounds.r2; r++) {
+      for (let c = bounds.c1; c <= bounds.c2; c++) {
+        let border
+        if (kind === 'none') {
+          border = undefined
+        } else if (kind === 'all') {
+          border = { t: true, b: true, l: true, r: true }
+        } else if (kind === 'outer') {
+          const edge = {}
+          if (r === bounds.r1) edge.t = true
+          if (r === bounds.r2) edge.b = true
+          if (c === bounds.c1) edge.l = true
+          if (c === bounds.c2) edge.r = true
+          border = Object.keys(edge).length ? edge : undefined
+        } else {
+          const onEdge =
+            (kind === 't' && r === bounds.r1) || (kind === 'b' && r === bounds.r2)
+            || (kind === 'l' && c === bounds.c1) || (kind === 'r' && c === bounds.c2)
+          const cur = styleAt(r, c)?.border
+          border = onEdge ? { ...(cur || {}), [kind]: true } : cur
+        }
+        updates.push({ r, c, s: { border } })
+      }
+    }
+    patchCells(updates)
+    setShowBorders(false)
+  }
+
+  // ── Cố định dòng / cột ───────────────────────────────────────
+  const setFreeze = (rows, cols) => {
+    onChange({ ...sheet, freeze: { rows, cols } })
+    setShowFreeze(false)
+  }
+
+  // ── Co giãn vừa nội dung ─────────────────────────────────────
+  const runAutoFit = () => {
+    if (readOnly) return
+    onChange(autoFit({ ...sheet, colWidths: {}, rowHeights: {} }))
+  }
+
+  // ── Chèn công thức cho vùng đang chọn ────────────────────────
+  // Vùng nhiều dòng → mỗi cột một công thức đặt ngay dưới; vùng một dòng →
+  // đặt ở ô bên phải. Chọn một ô thì mở sẵn khung gõ để tự điền.
+  const insertFormula = (fn, wrap) => {
+    setShowFx(false)
+    if (readOnly) return
+    const { r1, c1, r2, c2 } = bounds
+    const arg = range => (wrap ? wrap(range) : range)
+
+    if (r1 === r2 && c1 === c2) {
+      beginEdit(r1, c1, `=${fn}(${wrap ? arg('') : ''})`)
+      return
+    }
+    if (r2 > r1) {
+      const updates = []
+      for (let c = c1; c <= c2; c++) {
+        updates.push({
+          r: r2 + 1, c,
+          v: `=${fn}(${arg(`${cellLabel(r1, c)}:${cellLabel(r2, c)}`)})`,
+        })
+      }
+      patchCells(updates)
+      selectCell(r2 + 1, c1)
+      return
+    }
+    patchCells([{
+      r: r1, c: c2 + 1,
+      v: `=${fn}(${arg(`${cellLabel(r1, c1)}:${cellLabel(r1, c2)}`)})`,
+    }])
+    selectCell(r1, c2 + 1)
+  }
+
+  const insertLookup = fn => {
+    setShowFx(false)
+    if (readOnly) return
+    const { r1, c1, r2, c2 } = bounds
+    const table = selectedCount > 1
+      ? `${cellLabel(r1, c1)}:${cellLabel(r2, c2)}`
+      : ''
+    const target = selectedCount > 1
+      ? { r: r1, c: c2 + 1 }
+      : { r: r1, c: c1 }
+    beginEdit(target.r, target.c, `=${fn}(, ${table}, 2, FALSE)`)
+  }
 
   /** Tổng nhanh của vùng đang chọn, hiện ở thanh dưới như Excel */
   const quickStats = useMemo(() => {
@@ -544,6 +680,142 @@ export default function SheetEditor({
 
   const rows = []
   for (let r = firstRow; r <= lastRow; r++) rows.push(r)
+  // Ô gộp bắt đầu ở dòng đã cuộn khuất vẫn phải được vẽ, nếu không phần thân
+  // của nó biến mất khỏi màn hình.
+  const extra = new Set()
+  for (const m of merges) {
+    if (m.r1 >= frozenRows && m.r1 < firstRow && m.r2 >= firstRow) extra.add(m.r1)
+  }
+  if (extra.size) {
+    rows.push(...extra)
+    rows.sort((a, b) => a - b)
+  }
+
+  // ── Vẽ một dòng ───────────────────────────────────────────────
+  // Dùng chung cho dải dòng cố định (trong luồng) và phần thân (tuyệt đối).
+
+  const cellNode = (r, c, w, h, merged) => {
+    const isActive = sel.r === r && sel.c === c
+    const isEditing = editing?.r === r && editing?.c === c
+    const st = styleAt(r, c) || {}
+    const value = engine.value(r, c)
+    const text = formatValue(value, st.numFmt)
+    const err = isError(value)
+    const frozen = c < frozenCols
+
+    const edges = []
+    if (st.border?.t) edges.push('inset 0 1px 0 0 #6b7280')
+    if (st.border?.b) edges.push('inset 0 -1px 0 0 #6b7280')
+    if (st.border?.l) edges.push('inset 1px 0 0 0 #6b7280')
+    if (st.border?.r) edges.push('inset -1px 0 0 0 #6b7280')
+
+    return (
+      <div key={c}
+        onMouseDown={e => onCellMouseDown(e, r, c)}
+        onMouseEnter={() => onCellMouseEnter(r, c)}
+        onDoubleClick={() => beginEdit(r, c)}
+        className={`relative shrink-0 border-r border-b border-gray-200 overflow-hidden
+          ${inSelection(r, c) && !isActive ? 'bg-blue-50/70' : ''}
+          ${isActive ? 'ring-2 ring-blue-500 ring-inset z-10' : ''}`}
+        style={{
+          width: w,
+          height: h,
+          background: isActive ? '#fff' : (st.bg || (frozen || merged ? '#fff' : undefined)),
+          boxShadow: !isActive && edges.length ? edges.join(', ') : undefined,
+          position: frozen ? 'sticky' : undefined,
+          left: frozen ? ROW_LABEL_W + colOffsets[c] : undefined,
+          zIndex: frozen ? 12 : (merged ? 5 : undefined),
+        }}>
+
+        {isEditing ? (
+          <input
+            ref={editRef}
+            value={editing.draft}
+            onChange={e => setEditing({ ...editing, draft: e.target.value })}
+            onKeyDown={e => {
+              // Chặn nổi bọt lên lưới: lưới cũng bắt Enter/Tab và
+              // sẽ chốt ô lần thứ hai, làm con trỏ nhảy hai bước
+              e.stopPropagation()
+              if (onEditKeyDown(e)) return
+              if (e.key === 'Enter')  { e.preventDefault(); commitEdit('down') }
+              if (e.key === 'Tab')    { e.preventDefault(); commitEdit('right') }
+              if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
+            }}
+            // Đang chỉ ô thì blur là do bấm lên lưới, không phải
+            // do người dùng bỏ đi — chốt lúc này sẽ cắt ngang công thức
+            onBlur={() => { if (!pointRef.current) commitEdit(null) }}
+            className="absolute inset-0 w-full h-full px-1.5 text-sm outline-none
+              bg-white font-mono z-20"
+          />
+        ) : (
+          <div
+            className={`w-full h-full px-1.5 flex text-sm
+              ${st.wrap
+                ? 'items-start py-1 whitespace-pre-wrap break-words'
+                : 'items-center whitespace-nowrap'}
+              ${err ? 'text-red-600 font-semibold' : ''}`}
+            style={{
+              fontWeight: st.bold ? 700 : undefined,
+              fontStyle: st.italic ? 'italic' : undefined,
+              textDecoration: st.underline ? 'underline' : undefined,
+              color: err ? undefined : st.color,
+              fontSize: st.fontSize ? `${st.fontSize}px` : undefined,
+              lineHeight: st.wrap ? `${WRAP_LINE_H}px` : undefined,
+              justifyContent:
+                st.align === 'center' ? 'center'
+                : st.align === 'right' ? 'flex-end'
+                : typeof value === 'number' ? 'flex-end' : 'flex-start',
+            }}>
+            {text}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const rowCells = r => {
+    const out = []
+    for (let c = 0; c < sheet.cols; c++) {
+      const m = mergeAt(r, c)
+      if (!m) { out.push(cellNode(r, c, widthOf(c), heightOf(r), false)); continue }
+      if (c === m.c1) {
+        const w = colOffsets[Math.min(m.c2 + 1, sheet.cols)] - colOffsets[m.c1]
+        if (r === m.r1) {
+          const h = rowOffsets[Math.min(m.r2 + 1, sheet.rows)] - rowOffsets[m.r1]
+          out.push(cellNode(r, c, w, h, true))
+        } else {
+          // Dòng bị phủ: chỉ giữ chỗ cho các cột phía sau khỏi dồn lên
+          out.push(
+            <div key={c} className="shrink-0"
+              onMouseDown={e => onCellMouseDown(e, m.r1, m.c1)}
+              style={{ width: w, height: heightOf(r) }} />
+          )
+        }
+      }
+      c = m.c2
+    }
+    return out
+  }
+
+  const renderRow = (r, floating) => (
+    <div key={r} className={`flex ${floating ? 'absolute left-0' : ''}`}
+      style={floating
+        ? { top: rowOffsets[r] - frozenH, height: heightOf(r) }
+        : { height: heightOf(r) }}>
+
+      {/* Số dòng — dính trái khi cuộn ngang */}
+      <div
+        onClick={() => setSel({ r, c: 0, r2: r, c2: sheet.cols - 1 })}
+        className={`sticky left-0 z-10 shrink-0 flex items-center justify-center text-xs
+          border-r border-b border-gray-300 cursor-pointer tabular-nums
+          ${r >= bounds.r1 && r <= bounds.r2 ? 'bg-blue-100 text-blue-700 font-semibold' : 'bg-gray-100 text-gray-400'}`}
+        style={{ width: ROW_LABEL_W, height: heightOf(r) }}>
+        {r + 1}
+      </div>
+
+      {rowCells(r)}
+    </div>
+  )
 
   // ── Render ────────────────────────────────────────────────
 
@@ -604,7 +876,116 @@ export default function SheetEditor({
             )}
           </div>
 
+          <div className="relative">
+            <FmtBtn active={showBorders} onClick={() => setShowBorders(v => !v)} title="Viền ô">▦</FmtBtn>
+            {showBorders && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setShowBorders(false)} />
+                <div className="absolute z-40 top-9 left-0 w-44 bg-white rounded-xl shadow-xl
+                  border border-gray-200 p-1.5">
+                  {[
+                    ['all', '▦  Tất cả các cạnh'],
+                    ['outer', '▢  Viền ngoài vùng chọn'],
+                    ['t', '▔  Cạnh trên'],
+                    ['b', '▁  Cạnh dưới'],
+                    ['l', '▏ Cạnh trái'],
+                    ['r', '▕ Cạnh phải'],
+                    ['none', '✕  Bỏ viền'],
+                  ].map(([kind, label]) => (
+                    <button key={kind} onClick={() => applyBorder(kind)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700
+                        hover:bg-gray-100 whitespace-nowrap">
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <FmtBtn active={mergedHere} onClick={toggleMerge}
+            title={mergedHere ? 'Bỏ gộp ô' : 'Gộp các ô đang chọn'}>⬛</FmtBtn>
+
           <FmtBtn onClick={clearStyle} title="Xoá định dạng">⌫</FmtBtn>
+
+          <Divider />
+
+          <div className="relative">
+            <FmtBtn active={showFx} onClick={() => setShowFx(v => !v)} title="Hàm dựng sẵn">Σ</FmtBtn>
+            {showFx && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setShowFx(false)} />
+                <div className="absolute z-40 top-9 left-0 w-56 bg-white rounded-xl shadow-xl
+                  border border-gray-200 p-1.5">
+                  <p className="px-2.5 pt-1 pb-1.5 text-[11px] text-gray-400">
+                    Chọn vùng số rồi bấm — công thức đặt ngay dưới (hoặc bên phải).
+                  </p>
+                  {[
+                    ['SUM', 'Tổng  ·  SUM'],
+                    ['AVERAGE', 'Trung bình  ·  AVERAGE'],
+                    ['MIN', 'Nhỏ nhất  ·  MIN'],
+                    ['MAX', 'Lớn nhất  ·  MAX'],
+                    ['COUNT', 'Đếm số  ·  COUNT'],
+                  ].map(([fn, label]) => (
+                    <button key={fn} onClick={() => insertFormula(fn)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                      {label}
+                    </button>
+                  ))}
+                  <button onClick={() => insertFormula('TEXTJOIN', range => `"", TRUE, ${range}`)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Nối chuỗi  ·  TEXTJOIN
+                  </button>
+                  <div className="my-1 h-px bg-gray-100" />
+                  <button onClick={() => insertLookup('VLOOKUP')}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Dò theo cột  ·  VLOOKUP
+                  </button>
+                  <button onClick={() => insertLookup('HLOOKUP')}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Dò theo dòng  ·  HLOOKUP
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="relative">
+            <FmtBtn active={freeze.rows > 0 || freeze.cols > 0}
+              onClick={() => setShowFreeze(v => !v)} title="Cố định dòng / cột">🧊</FmtBtn>
+            {showFreeze && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setShowFreeze(false)} />
+                <div className="absolute z-40 top-9 left-0 w-56 bg-white rounded-xl shadow-xl
+                  border border-gray-200 p-1.5">
+                  <button onClick={() => setFreeze(bounds.r1, bounds.c1)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Cố định tới ô {addressOf(bounds.r1, bounds.c1)}
+                  </button>
+                  <button onClick={() => setFreeze(1, freeze.cols)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Cố định dòng đầu
+                  </button>
+                  <button onClick={() => setFreeze(freeze.rows, 1)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Cố định cột đầu
+                  </button>
+                  <button onClick={() => setFreeze(0, 0)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    Bỏ cố định
+                  </button>
+                  <p className="px-2.5 pt-1.5 pb-1 text-[11px] text-gray-400">
+                    Chỉ áp dụng khi xem ở đây, file .xlsx xuất ra không mang theo.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+
+          <button onClick={runAutoFit} title="Co giãn cột và dòng vừa đúng nội dung"
+            className="h-8 px-2.5 rounded-lg text-xs font-semibold text-gray-500 hover:bg-gray-100 whitespace-nowrap">
+            ↔ Vừa nội dung
+          </button>
 
           <Divider />
 
@@ -664,8 +1045,14 @@ export default function SheetEditor({
                 onClick={() => setSel({ r: 0, c, r2: sheet.rows - 1, c2: c })}
                 className={`relative shrink-0 flex items-center justify-center text-xs font-semibold
                   border-r border-gray-300 cursor-pointer
+                  ${c < frozenCols ? 'bg-gray-100' : ''}
                   ${c >= bounds.c1 && c <= bounds.c2 ? 'bg-blue-100 text-blue-700' : 'text-gray-500'}`}
-                style={{ width: widthOf(c) }}>
+                style={{
+                  width: widthOf(c),
+                  position: c < frozenCols ? 'sticky' : undefined,
+                  left: c < frozenCols ? ROW_LABEL_W + colOffsets[c] : undefined,
+                  zIndex: c < frozenCols ? 12 : undefined,
+                }}>
                 {colToLetter(c)}
                 {/* Tay nắm kéo giãn — rộng 5px cho dễ trúng chuột */}
                 <span
@@ -675,91 +1062,16 @@ export default function SheetEditor({
             ))}
           </div>
 
+          {/* Dòng cố định — dải dính ngay dưới đầu cột */}
+          {frozenRows > 0 && (
+            <div className="sticky bg-white" style={{ top: HEADER_H, zIndex: 15 }}>
+              {Array.from({ length: frozenRows }).map((_, r) => renderRow(r, false))}
+            </div>
+          )}
+
           {/* Thân — dùng padding thay vì vẽ hết, giữ đúng chiều cao thanh cuộn */}
-          <div style={{ height: totalHeight, position: 'relative' }}>
-            {rows.map(r => (
-              <div key={r} className="absolute left-0 flex"
-                style={{ top: rowOffsets[r], height: heightOf(r) }}>
-
-                {/* Số dòng — dính trái khi cuộn ngang */}
-                <div
-                  onClick={() => setSel({ r, c: 0, r2: r, c2: sheet.cols - 1 })}
-                  className={`sticky left-0 z-10 shrink-0 flex items-center justify-center text-xs
-                    border-r border-b border-gray-300 cursor-pointer tabular-nums
-                    ${r >= bounds.r1 && r <= bounds.r2 ? 'bg-blue-100 text-blue-700 font-semibold' : 'bg-gray-100 text-gray-400'}`}
-                  style={{ width: ROW_LABEL_W, height: heightOf(r) }}>
-                  {r + 1}
-                </div>
-
-                {Array.from({ length: sheet.cols }).map((_, c) => {
-                  const isActive = sel.r === r && sel.c === c
-                  const isEditing = editing?.r === r && editing?.c === c
-                  const st = styleAt(r, c) || {}
-                  const value = engine.value(r, c)
-                  const text = formatValue(value, st.numFmt)
-                  const err = isError(value)
-
-                  return (
-                    <div key={c}
-                      onMouseDown={e => onCellMouseDown(e, r, c)}
-                      onMouseEnter={() => onCellMouseEnter(r, c)}
-                      onDoubleClick={() => beginEdit(r, c)}
-                      className={`relative shrink-0 border-r border-b border-gray-200 overflow-hidden
-                        ${inSelection(r, c) && !isActive ? 'bg-blue-50/70' : ''}
-                        ${isActive ? 'ring-2 ring-blue-500 ring-inset z-10' : ''}`}
-                      style={{
-                        width: widthOf(c),
-                        height: heightOf(r),
-                        background: isActive ? '#fff' : (st.bg || undefined),
-                      }}>
-
-                      {isEditing ? (
-                        <input
-                          ref={editRef}
-                          value={editing.draft}
-                          onChange={e => setEditing({ ...editing, draft: e.target.value })}
-                          onKeyDown={e => {
-                            // Chặn nổi bọt lên lưới: lưới cũng bắt Enter/Tab và
-                            // sẽ chốt ô lần thứ hai, làm con trỏ nhảy hai bước
-                            e.stopPropagation()
-                            if (onEditKeyDown(e)) return
-                            if (e.key === 'Enter')  { e.preventDefault(); commitEdit('down') }
-                            if (e.key === 'Tab')    { e.preventDefault(); commitEdit('right') }
-                            if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
-                          }}
-                          // Đang chỉ ô thì blur là do bấm lên lưới, không phải
-                          // do người dùng bỏ đi — chốt lúc này sẽ cắt ngang công thức
-                          onBlur={() => { if (!pointRef.current) commitEdit(null) }}
-                          className="absolute inset-0 w-full h-full px-1.5 text-sm outline-none
-                            bg-white font-mono z-20"
-                        />
-                      ) : (
-                        <div
-                          className={`w-full h-full px-1.5 flex text-sm
-                            ${st.wrap
-                              ? 'items-start py-1 whitespace-pre-wrap break-words'
-                              : 'items-center whitespace-nowrap'}
-                            ${err ? 'text-red-600 font-semibold' : ''}`}
-                          style={{
-                            fontWeight: st.bold ? 700 : undefined,
-                            fontStyle: st.italic ? 'italic' : undefined,
-                            textDecoration: st.underline ? 'underline' : undefined,
-                            color: err ? undefined : st.color,
-                            fontSize: st.fontSize ? `${st.fontSize}px` : undefined,
-                            lineHeight: st.wrap ? `${WRAP_LINE_H}px` : undefined,
-                            justifyContent:
-                              st.align === 'center' ? 'center'
-                              : st.align === 'right' ? 'flex-end'
-                              : typeof value === 'number' ? 'flex-end' : 'flex-start',
-                          }}>
-                          {text}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            ))}
+          <div style={{ height: Math.max(0, totalHeight - frozenH), position: 'relative' }}>
+            {rows.map(r => renderRow(r, true))}
           </div>
         </div>
       </div>

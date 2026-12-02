@@ -4,6 +4,7 @@ import { listFinanceAccounts, setAccountInitial, syncFinanceLedger } from '../..
 import AccountHistoryModal from './AccountHistoryModal'
 import ExpenseModal from './ExpenseModal'
 import ExchangeRatePanel from './ExchangeRatePanel'
+import BillingStatementModal from './BillingStatementModal'
 import { parseAmount, formatMoney } from '../../../lib/money'
 
 // 2026-11-19: Gom chữ số + chèn dấu "." ngăn cách nghìn (số nguyên, chuẩn VN),
@@ -41,6 +42,7 @@ export default function FinanceTab() {
   const [editInitial, setEditInitial] = useState(null)
   const [initialAmt, setInitialAmt] = useState('')
   const [showSync, setShowSync] = useState(false)   // 2026-11-19: đồng bộ sổ cái
+  const [showBilling, setShowBilling] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -90,6 +92,11 @@ export default function FinanceTab() {
               className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold
                          shadow-sm hover:bg-teal-700 active:scale-95 transition">
               🔄 Đồng bộ sổ cái
+            </button>
+            <button type="button" onClick={() => setShowBilling(true)}
+              className="px-4 py-2 rounded-xl bg-amber-600 text-white text-sm font-semibold
+                         shadow-sm hover:bg-amber-700 active:scale-95 transition">
+              🧾 Phiếu báo thu
             </button>
             <button type="button" onClick={() => setShowExpense(true)}
               className="px-4 py-2 rounded-xl bg-violet-600 text-white text-sm font-semibold
@@ -150,6 +157,10 @@ export default function FinanceTab() {
           onClose={() => setHistory(null)}
           onChanged={load}
         />
+      )}
+
+      {showBilling && (
+        <BillingStatementModal onClose={() => setShowBilling(false)} />
       )}
 
       {showExpense && (

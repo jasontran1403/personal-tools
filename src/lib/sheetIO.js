@@ -38,6 +38,8 @@ export const emptySheet = (name = 'Trang 1') => ({
   cells: {},
   colWidths: {},
   rowHeights: {},
+  merges: [],
+  freeze: { rows: 0, cols: 0 },
 })
 
 // ════════════════════════════════════════════════════════════════
@@ -92,6 +94,10 @@ function readSheet(ws, name) {
     else if (row?.hpt) rowHeights[i] = Math.round(row.hpt * 4 / 3)
   })
 
+  const merges = (ws['!merges'] || []).map(m => ({
+    r1: m.s.r, c1: m.s.c, r2: m.e.r, c2: m.e.c,
+  }))
+
   const sheet = {
     name,
     // Chừa sẵn vài dòng/cột trống để gõ tiếp mà không phải bấm "thêm dòng"
@@ -100,6 +106,8 @@ function readSheet(ws, name) {
     cells,
     colWidths,
     rowHeights,
+    merges,
+    freeze: { rows: 0, cols: 0 },
   }
 
   return prepareImportedSheet(sheet)
@@ -137,6 +145,16 @@ function styleOf(cell) {
 
   if (s.alignment?.horizontal) out.align = s.alignment.horizontal
   if (s.alignment?.wrapText) out.wrap = true
+
+  const b = s.border
+  if (b) {
+    const edges = {}
+    if (b.top?.style)    edges.t = true
+    if (b.bottom?.style) edges.b = true
+    if (b.left?.style)   edges.l = true
+    if (b.right?.style)  edges.r = true
+    if (Object.keys(edges).length) out.border = edges
+  }
 
   const z = s.numFmt ? String(s.numFmt) : ''
   if (/%/.test(z)) out.numFmt = 'percent'
@@ -339,7 +357,7 @@ function countWrappedLines(text, maxWidth, style) {
  * Co giãn cột vừa nội dung, rồi nới chiều cao những dòng có ô xuống hàng.
  * Cột rộng tối đa MAX_COL_WIDTH để một ô mô tả dài không đẩy cả bảng ra ngoài.
  */
-function autoFit(sheet) {
+export function autoFit(sheet) {
   const engine = new Engine((r, c) => sheet.cells[cellKey(r, c)]?.v ?? null)
   const entries = []
 
@@ -411,7 +429,18 @@ export function writeWorkbook(sheets) {
       ws[addr] = toXlsxCell(cell, engine, r, c)
     }
 
+    for (const m of sheet.merges || []) {
+      maxR = Math.max(maxR, m.r2)
+      maxC = Math.max(maxC, m.c2)
+    }
+
     ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } })
+
+    if (sheet.merges?.length) {
+      ws['!merges'] = sheet.merges.map(m => ({
+        s: { r: m.r1, c: m.c1 }, e: { r: m.r2, c: m.c2 },
+      }))
+    }
     ws['!cols'] = Array.from({ length: maxC + 1 }, (_, i) => ({
       wpx: sheet.colWidths[i] || DEFAULT_COL_WIDTH,
     }))
@@ -476,6 +505,14 @@ function toXlsxCell(cell, engine, r, c) {
         out.s.alignment.wrapText = true
         out.s.alignment.vertical = 'top'
       }
+    }
+    if (s.border) {
+      const line = { style: 'thin', color: { rgb: 'FF9CA3AF' } }
+      out.s.border = {}
+      if (s.border.t) out.s.border.top = line
+      if (s.border.b) out.s.border.bottom = line
+      if (s.border.l) out.s.border.left = line
+      if (s.border.r) out.s.border.right = line
     }
     if (s.numFmt === 'percent')  out.z = '0.00%'
     if (s.numFmt === 'currency') out.z = '#,##0" ₫"'

@@ -7,6 +7,7 @@ import BookingFormModal from './BookingFormModal'
 import TicketFaceModal from './TicketFaceModal'
 import InvoiceManagerModal from './InvoiceManagerModal'
 import PresentationModal from './PresentationModal'
+import ReconcileModal from './ReconcileModal'
 import UploadOptionsModal from './UploadOptionsModal'
 import TicketNoteModal from './TicketNoteModal'
 import BookingTotalsCard from './BookingTotalsCard'
@@ -109,6 +110,8 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   const [batchPay, setBatchPay] = useState(null)
   const [noteView, setNoteView] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null)
+  // 2026-12-02: đối chiếu dữ liệu đang lưu với ảnh đã upload, cạnh nhau
+  const [reconcile, setReconcile] = useState(null)
   // ── 2026-09-19: Xuất trình + Upload ──
   const [presentation, setPresentation] = useState(null) // booking
   const [uploadFor, setUploadFor] = useState(null) // booking
@@ -440,25 +443,27 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   //     • Range có nhiều ngày (hoặc một ngày không phải hôm nay) → hỏi modal
   //       "có tải kèm hóa đơn nháp không?".
   //   Trường hợp thiếu / không có hóa đơn nháp: toast báo, không hỏi.
-  const handleExportBookingsReport = async () => {
+  const handleExportBookingsReport = async (format = 'pdf') => {
     setExportPick(false)
     if (!fromSale && !toSale) {
       return toast.error('Chọn khoảng ngày bán trước (ô ngày ở toolbar) rồi thử lại.')
     }
+    const label = format === 'png' ? 'PNG' : 'PDF'
     setExporting(true)
-    const tid = toast.loading('Đang tải dữ liệu và tạo PDF…')
+    const tid = toast.loading(`Đang tải dữ liệu và tạo ${label}…`)
     try {
       const mod = await import('../../lib/bookingsPdfExport')
       const { bookings } = await mod.exportBookingsReport(filterParams, {
+        format,
         onProgress: (loaded, total) => {
           toast.loading(`Đã tải ${loaded}/${total || '?'} booking…`, { id: tid })
         },
       })
-      toast.success('Đã tạo PDF', { id: tid })
+      toast.success(`Đã tạo ${label}`, { id: tid })
       setAskDrafts({ bookings })
     } catch (e) {
-      console.error('[PDF export]', e)
-      toast.error(e?.message || 'Xuất PDF thất bại', { id: tid })
+      console.error('[Report export]', e)
+      toast.error(e?.message || `Xuất ${label} thất bại`, { id: tid })
     } finally {
       setExporting(false)
     }
@@ -647,10 +652,10 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
 
         {/* 2026-11-07 (rev): nút này giờ mở picker 2 option */}
         <button type="button" onClick={() => setExportPick(true)} disabled={exporting}
-          title="Xuất PDF — chọn loại báo cáo"
+          title="Xuất báo cáo — chọn loại và định dạng"
           className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white
             text-sm font-semibold shadow-md shadow-emerald-500/20 shrink-0 disabled:opacity-50">
-          {exporting ? '⏳ Đang xuất…' : '📄 Xuất PDF'}
+          {exporting ? '⏳ Đang xuất…' : '📄 Xuất báo cáo'}
         </button>
 
         {/* 2026-11-07 (rev): icon-only, giữ title để tooltip */}
@@ -767,6 +772,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
                   onOpenBookingFace: openBookingFace,
                   onOpenTicketFace: openTicketFace,
                   onPresent: setPresentation,
+                  onReconcile: () => setReconcile(b),
                   onUpload: openUpload,
                   onInvoice: (bookingId) => setInvMgr(bookingId),
                   onNote: setNoteView,
@@ -804,6 +810,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
               onOpenBookingFace={openBookingFace}
               onOpenTicketFace={openTicketFace}
               onPresent={setPresentation}
+              onReconcile={() => setReconcile(b)}
               onUpload={openUpload}
               onInvoice={(id) => setInvMgr(id)}
               onNote={setNoteView}
@@ -882,7 +889,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
             </div>
             <button type="button" onClick={() => { setMobilePanel(null); setExportPick(true) }} disabled={exporting}
               className="w-full px-3 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50">
-              {exporting ? '⏳ Đang xuất…' : '📄 Xuất PDF'}
+              {exporting ? '⏳ Đang xuất…' : '📄 Xuất báo cáo'}
             </button>
           </div>
         </Modal>
@@ -993,6 +1000,10 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
           onClose={() => setDebtOpen(false)}
         />
       )}
+      {reconcile && (
+        <ReconcileModal open booking={reconcile} onClose={() => setReconcile(null)} />
+      )}
+
       {confirmDel && (
         <ConfirmModal
           open title="Xóa booking"
@@ -1189,7 +1200,7 @@ function sumFeesCrossAsVnd(fees, bookingCurrency, exchangeRate) {
 
 function renderBookingRows(b, bIdx, {
   page, nowTick, isSelected, onToggleSelect,
-  onOpenBookingFace, onOpenTicketFace, onPresent, onUpload, onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded,
+  onOpenBookingFace, onOpenTicketFace, onPresent, onReconcile, onUpload, onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded,
   ticketIndex,
 }) {
   // 2026-11-20: Thành tiền / Giá bán / Tổng booking CHỈ gộp phí CÙNG currency
@@ -1491,10 +1502,11 @@ function renderBookingRows(b, bIdx, {
           </td>
         )}
 
-        {/* Thao tác — 2026-09-19: rút gọn còn 5 nút. Note ở mỗi ticket, các nút khác ở firstRow. */}
-        {/* 2026-09-20: canh phải theo yêu cầu — icons dồn về bên phải */}
+        {/* Thao tác — 2026-12-02: xếp 2 dòng.
+            Dòng 1: Đối chiếu · Xuất trình — hai việc hay làm nhất.
+            Dòng 2: Upload · Sửa · Xoá. */}
         <td className="px-2 py-2 align-middle">
-          <div className="flex flex-wrap items-center justify-end gap-1">
+          <div className="flex flex-col items-end gap-1">
             {t.note && (
               <button type="button"
                 onClick={() => onNote({ passengerName: t.passengerName || '(vé)', note: t.note })}
@@ -1505,31 +1517,50 @@ function renderBookingRows(b, bIdx, {
             )}
             {firstRow && (
               <>
-                <button type="button" onClick={() => onPresent(b)}
-                  title="Xuất trình (Thông tin booking / Mặt vé / Hóa đơn)"
-                  className="w-7 h-7 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center justify-center">
-                  {/* 👁 — xem/trình bày ra ngoài, phân biệt rõ với upload */}
-                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </button>
-                <button type="button" onClick={() => onUpload(b)}
-                  title="Upload (Thông tin booking / Mặt vé / Hóa đơn)"
-                  className="w-7 h-7 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                  {/* ⬆ cloud-upload — khác hẳn con mắt ở trên */}
-                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="17 8 12 3 7 8" />
-                    <line x1="12" y1="3" x2="12" y2="15" />
-                  </svg>
-                </button>
-                <button type="button" onClick={onEdit}
-                  title="Sửa booking"
-                  className="w-7 h-7 rounded-md text-gray-600 hover:bg-gray-200 flex items-center justify-center">✎</button>
-                <button type="button" onClick={onDelete}
-                  title="Xóa booking"
-                  className="w-7 h-7 rounded-md text-gray-600 hover:bg-rose-100 hover:text-rose-700 flex items-center justify-center">🗑</button>
+                <div className="flex items-center justify-end gap-1">
+                  <button type="button" onClick={onReconcile}
+                    title="Đối chiếu — dữ liệu đang lưu cạnh ảnh đã upload"
+                    className="w-7 h-7 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-700 flex items-center justify-center">
+                    {/* hai ô cạnh nhau — ý là so hai bên */}
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="4" width="7" height="16" rx="1" />
+                      <rect x="14" y="4" width="7" height="16" rx="1" />
+                      <line x1="12" y1="9" x2="12" y2="15" />
+                    </svg>
+                  </button>
+                  <button type="button" onClick={() => onPresent(b)}
+                    title="Xuất trình (Thông tin booking / Mặt vé / Hóa đơn)"
+                    className="w-7 h-7 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center justify-center">
+                    {/* 👁 — xem/trình bày ra ngoài, phân biệt rõ với upload */}
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  </button>
+                </div>
+                <div className="flex items-center justify-end gap-1">
+                  <button type="button" onClick={() => onUpload(b)}
+                    title="Upload (Thông tin booking / Mặt vé / Hóa đơn)"
+                    className="w-7 h-7 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    {/* ⬆ cloud-upload — khác hẳn con mắt ở trên */}
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                  </button>
+                  <button type="button" onClick={onEdit}
+                    title="Sửa booking"
+                    className="w-7 h-7 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 flex items-center justify-center">
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  </button>
+                  <button type="button" onClick={onDelete}
+                    title="Xóa booking"
+                    className="w-7 h-7 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center">🗑</button>
+                </div>
               </>
             )}
           </div>
@@ -1947,7 +1978,7 @@ function MobileInvoiceLine({ booking, inv, index, onPay }) {
 function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
   onOpenBookingFace, onOpenTicketFace,
   onPresent, onUpload,
-  onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded, ticketIndex }) {
+  onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded, ticketIndex, onReconcile }) {
   // 2026-11-24: Link cấp vé (mobile) — nhãn vé chủ dùng chung hóa đơn.
   const ticketShareLabel = (t) => {
     const ids = Array.isArray(t.linkedTicketIds) ? t.linkedTicketIds : []
@@ -2136,6 +2167,13 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
           </span>
         </div>
         <div className="flex items-center gap-2 sm:contents">
+          <button type="button" onClick={onReconcile}
+            className="text-[11px] px-2 py-1 rounded-md bg-violet-100 text-violet-700 font-semibold inline-flex items-center gap-1 flex-1 sm:flex-none justify-center">
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="7" height="16" rx="1" /><rect x="14" y="4" width="7" height="16" rx="1" /><line x1="12" y1="9" x2="12" y2="15" />
+            </svg>
+            Đối chiếu
+          </button>
           <button type="button" onClick={() => onPresent(b)}
             className="text-[11px] px-2 py-1 rounded-md bg-blue-100 text-blue-700 font-semibold inline-flex items-center gap-1 flex-1 sm:flex-none justify-center">
             <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -2337,12 +2375,54 @@ function formatRangeLabel(fromSale, toSale) {
  * khoảng = đúng hôm nay → tự kèm hóa đơn nháp; nếu khác → hỏi modal 2 nút.
  */
 function ExportPickerModal({ onClose, fromSale, toSale, onPickReport, onPickDebt }) {
+  const [step, setStep] = useState('root')
   const hasRange = !!(fromSale || toSale)
   const rangeLabel = formatRangeLabel(fromSale, toSale) || 'chưa chọn'
+
+  if (step === 'format') {
+    return (
+      <Modal open onClose={onClose} title="Báo cáo bán vé — chọn định dạng" size="md">
+        <div className="space-y-3">
+          <button type="button" onClick={() => onPickReport('pdf')}
+            className="w-full text-left p-4 rounded-xl border-2 border-rose-200 bg-rose-50
+                       hover:bg-rose-100 hover:border-rose-400 transition">
+            <div className="flex items-center gap-3">
+              <div className="text-2xl">📄</div>
+              <div className="flex-1">
+                <div className="font-bold text-rose-900">PDF</div>
+                <div className="text-xs text-rose-700 mt-0.5">
+                  Khổ A4 ngang, chia trang, mỗi trang lặp lại dòng tiêu đề. Hợp để in.
+                </div>
+              </div>
+            </div>
+          </button>
+          <button type="button" onClick={() => onPickReport('png')}
+            className="w-full text-left p-4 rounded-xl border-2 border-sky-200 bg-sky-50
+                       hover:bg-sky-100 hover:border-sky-400 transition">
+            <div className="flex items-center gap-3">
+              <div className="text-2xl">🖼️</div>
+              <div className="flex-1">
+                <div className="font-bold text-sky-900">PNG</div>
+                <div className="text-xs text-sky-700 mt-0.5">
+                  Một ảnh dài liền mạch, không chia trang nên tiêu đề chỉ xuất hiện một lần.
+                  Hợp để gửi qua chat.
+                </div>
+              </div>
+            </div>
+          </button>
+          <button type="button" onClick={() => setStep('root')}
+            className="w-full py-2 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-100">
+            ← Quay lại
+          </button>
+        </div>
+      </Modal>
+    )
+  }
+
   return (
-    <Modal open onClose={onClose} title="Xuất PDF" size="md">
+    <Modal open onClose={onClose} title="Xuất báo cáo" size="md">
       <div className="space-y-3">
-        <button type="button" onClick={onPickReport} disabled={!hasRange}
+        <button type="button" onClick={() => setStep('format')} disabled={!hasRange}
           title={hasRange ? '' : 'Chọn khoảng ngày bán ở toolbar trước khi dùng.'}
           className={`w-full text-left p-4 rounded-xl border-2 transition ${hasRange
               ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-400'
@@ -2353,7 +2433,7 @@ function ExportPickerModal({ onClose, fromSale, toSale, onPickReport, onPickDebt
             <div className="flex-1">
               <div className="font-bold text-emerald-900">Báo cáo bán vé</div>
               <div className="text-xs text-emerald-700 mt-0.5">
-                Các booking trong khoảng <b>{rangeLabel}</b>.
+                Các booking trong khoảng <b>{rangeLabel}</b>. Chọn PDF hoặc PNG ở bước sau.
                 {' '}Nếu là <b>hôm nay</b> sẽ tự kèm hoá đơn nháp;
                 nếu nhiều ngày sẽ hỏi có kèm hoá đơn hay không.
               </div>

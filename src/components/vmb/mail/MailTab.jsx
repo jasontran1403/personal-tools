@@ -5,12 +5,49 @@ import VmbFilePreviewModal from '../VmbFilePreviewModal'
 import ConfirmModal from '../../common/ConfirmModal'
 import MailDetail from './MailDetail'
 import BlockedSendersModal from './BlockedSendersModal'
-import { fmtShort, senderFull, senderLabel } from './mailFormat'
+import DateRangePicker from '../../common/DateRangePicker'
+import { fmtFull, senderFull, senderLabel } from './mailFormat'
 import {
-  listMails, getMail, setMailRead, blockSender, syncMailNow,
+  listMails, listMailAccounts, getMail, setMailRead, setMailStar, blockSender, syncMailNow, backfillMailbox,
+  getBackfillStatus, bulkSetRead, bulkSetStar, bulkBlockSenders,
 } from '../../../services/mailApi'
 
-const PAGE_SIZE = 50
+/**
+ * Tab Mail — hộp thư gộp của 2 địa chỉ Gmail.
+ *
+ * ── Bố cục ────────────────────────────────────────────────────────────
+ * Danh sách: mỗi dòng là [chọn] [badge hộp nhận] người gửi | tiêu đề | giờ.
+ *   - Có tên người gửi  → chỉ hiện tên.
+ *   - Không có tên      → hiện địa chỉ rút gọn.
+ *   - Rê chuột vào xem đầy đủ "Tên <email>" ở tooltip.
+ *
+ * Bấm vào dòng → trượt sang trang nội dung; nút ← quay lại ĐÚNG vị trí cuộn
+ * trước đó (lưu scrollTop trước khi trượt, trả lại sau khi trượt về).
+ *
+ * ── Tải dần ───────────────────────────────────────────────────────────
+ * Mỗi lượt lấy PAGE_SIZE thư mới nhất. Cuộn tới 80% chiều cao danh sách thì
+ * lấy tiếp một lượt nữa và nối vào cuối; hết thư thì dừng.
+ *
+ * ── Chọn nhiều ────────────────────────────────────────────────────────
+ * Ô chọn ở đầu mỗi dòng, ô ở thanh trên cùng chọn/bỏ chọn toàn bộ thư đang
+ * tải. Giữ Shift khi bấm để chọn cả dải. Có thư được chọn thì thanh trên
+ * đổi thành dãy nút thao tác hàng loạt.
+ *
+ * ── Sao & rác ─────────────────────────────────────────────────────────
+ * Thư gắn sao có nền vàng + icon ⭐. "Đánh dấu rác" đưa địa chỉ vào danh
+ * sách chặn dùng chung cho MỌI hộp thư; từ lần đồng bộ sau, hộp nào kéo về
+ * gặp địa chỉ đó cũng bỏ qua, không ghi vào DB. Thư đã lưu giữ nguyên — nút
+ * "Bộ lọc" mở danh sách đang chặn để bỏ chặn hoặc dọn thư cũ của địa chỉ đó.
+ *
+ * Theme sáng/tối theo cơ chế chung của dự án (html.dark + darkmode.css) nên
+ * chỉ dùng các utility class đã được remap, không dùng màu arbitrary.
+ */
+const PAGE_SIZE = 200
+const SCROLL_TRIGGER = 0.8
+const SNIPPET_MAX = 70
+
+function dayStart(iso) { return iso ? new Date(iso + 'T00:00:00').getTime() : null }
+function dayEnd(iso) { return iso ? new Date(iso + 'T23:59:59').getTime() : null }
 
 export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const [rows, setRows] = useState([])
@@ -22,10 +59,18 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
 
   const [qInput, setQInput] = useState('')
   const [q, setQ] = useState('')
-  const [mode, setMode] = useState('contains')
+  const [mode, setMode] = useState('contains')     // contains | exact
   const [attachOnly, setAttachOnly] = useState(false)
   const [unreadOnly, setUnreadOnly] = useState(false)
+  const [starredOnly, setStarredOnly] = useState(false)
   const [account, setAccount] = useState('')
+  const [accounts, setAccounts] = useState([])
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+
+  const [selected, setSelected] = useState(() => new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [confirmBulkBlock, setConfirmBulkBlock] = useState(false)
 
   const [openId, setOpenId] = useState(null)
   const [detail, setDetail] = useState(null)
@@ -35,20 +80,32 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const [blockedOpen, setBlockedOpen] = useState(false)
   const [confirmBlock, setConfirmBlock] = useState(null)
   const [syncing, setSyncing] = useState(false)
+  const [confirmRepair, setConfirmRepair] = useState(false)
+  const [repairing, setRepairing] = useState(false)
+  const [repairProgress, setRepairProgress] = useState('')
 
   const listRef = useRef(null)
   const scrollMemo = useRef(0)
   const qTimer = useRef(null)
+  const anchorRef = useRef(null)
+  const pollRef = useRef(null)
+  const loadRef = useRef(null)
 
   const params = useMemo(() => ({
     q: q || undefined,
     mode,
     attachOnly,
     unreadOnly,
+    starredOnly,
     account: account || undefined,
-  }), [q, mode, attachOnly, unreadOnly, account])
+    fromDate: dayStart(fromDate) || undefined,
+    toDate: dayEnd(toDate) || undefined,
+  }), [q, mode, attachOnly, unreadOnly, starredOnly, account, fromDate, toDate])
 
   const load = useCallback(async () => {
+    // Chưa biết đang ở hộp nào thì chưa gọi — tránh một lượt tải gộp cả hai
+    // hộp rồi bị thay ngay bằng lượt tải của hộp mặc định.
+    if (!account) return
     setLoading(true)
     try {
       const res = await listMails({ ...params, page: 0, size: PAGE_SIZE })
@@ -57,17 +114,69 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
       setTotalPages(d?.totalPages || 1)
       setTotal(d?.totalElements || 0)
       setPage(0)
-      if (typeof d?.unread === 'number') onUnread?.(d.unread)
+      setSelected(new Set())
+      anchorRef.current = null
+      // Danh sách luôn thuộc về một hộp thư nên con số trả về là của riêng
+      // hộp đó; badge chung trên thanh điều hướng giữ tổng của mọi hộp.
       if (listRef.current) listRef.current.scrollTop = 0
     } catch (e) {
       toast.error(e?.response?.data?.message || 'Không tải được hộp thư')
     } finally {
       setLoading(false)
     }
-  }, [params, onUnread])
+  }, [params, account])
+
+  const loadAccounts = useCallback(async () => {
+    try {
+      const res = await listMailAccounts()
+      const list = res.data?.data || []
+      setAccounts(list)
+      // Không có mục "Tất cả" nữa — vào trang là đứng sẵn ở hộp đầu tiên.
+      setAccount(cur => (cur && list.some(a => a.email === cur)) ? cur : (list[0]?.email || ''))
+    } catch (_) { /* không có hộp nào thì thanh chọn tự ẩn */ }
+  }, [])
 
   useEffect(() => { load() }, [load])
+  // Mỗi lần danh sách đổi (đọc thư, đồng bộ, đánh dấu hàng loạt) thì cập
+  // nhật lại con số trên từng hộp thư.
+  useEffect(() => { loadAccounts() }, [loadAccounts, rows])
+  useEffect(() => { loadRef.current = load }, [load])
 
+  // Vá dữ liệu chạy ở nền hàng phút — hỏi tiến độ mỗi 3 giây cho tới khi xong
+  const stopPolling = () => {
+    if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+  }
+
+  const startPolling = () => {
+    if (pollRef.current) return
+    pollRef.current = setInterval(async () => {
+      try {
+        const d = (await getBackfillStatus()).data?.data || {}
+        if (d.running) {
+          setRepairProgress(`${d.scanned || 0}/${d.total || 0}`)
+          return
+        }
+        stopPolling()
+        setRepairing(false)
+        setRepairProgress('')
+        toast.success(`Nạp lại xong — ${d.added || 0} thư mới, ${d.updated || 0} thư cập nhật`)
+        loadRef.current?.()
+      } catch (_) { /* im lặng, lượt sau hỏi lại */ }
+    }, 3000)
+  }
+
+  // Mở lại trang giữa chừng vẫn thấy tiến độ
+  useEffect(() => {
+    getBackfillStatus()
+      .then(res => {
+        if (res.data?.data?.running) { setRepairing(true); startPolling() }
+      })
+      .catch(() => {})
+    return stopPolling
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Có thư mới đẩy về qua WebSocket → nạp lại danh sách
   const firstSignal = useRef(true)
   useEffect(() => {
     if (firstSignal.current) { firstSignal.current = false; return }
@@ -90,9 +199,17 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     }
   }, [loadingMore, loading, page, totalPages, params])
 
+  // Cuộn qua 80% chiều cao danh sách thì lấy lượt tiếp theo
   const onScroll = () => {
     const el = listRef.current
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) loadMore()
+    if (!el) return
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight * SCROLL_TRIGGER) loadMore()
+  }
+
+  const clearSearch = () => {
+    if (qTimer.current) clearTimeout(qTimer.current)
+    setQInput('')
+    setQ('')
   }
 
   const onSearchChange = (v) => {
@@ -100,6 +217,90 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     if (qTimer.current) clearTimeout(qTimer.current)
     qTimer.current = setTimeout(() => setQ(v.trim()), 300)
   }
+
+  // ── Chọn nhiều ──────────────────────────────────────────────────
+
+  const allSelected = rows.length > 0 && selected.size === rows.length
+
+  const toggleAll = () => {
+    anchorRef.current = null
+    setSelected(allSelected ? new Set() : new Set(rows.map(r => r.id)))
+  }
+
+  const toggleOne = (row, index, shift) => {
+    setSelected(prev => {
+      const next = new Set(prev)
+      if (shift && anchorRef.current != null) {
+        const [a, b] = [anchorRef.current, index].sort((x, y) => x - y)
+        const turnOn = !next.has(row.id)
+        for (let i = a; i <= b; i++) {
+          if (turnOn) next.add(rows[i].id)
+          else next.delete(rows[i].id)
+        }
+      } else if (next.has(row.id)) {
+        next.delete(row.id)
+      } else {
+        next.add(row.id)
+      }
+      return next
+    })
+    anchorRef.current = index
+  }
+
+  const selectedIds = useMemo(() => [...selected], [selected])
+
+  const doBulkRead = async (read) => {
+    if (!selectedIds.length) return
+    setBulkBusy(true)
+    try {
+      const res = await bulkSetRead(selectedIds, read)
+      const u = res.data?.data?.unread
+      if (typeof u === 'number') onUnread?.(u)
+      setRows(list => list.map(r => (selected.has(r.id) ? { ...r, seen: read } : r)))
+      setDetail(d => (d && selected.has(d.id) ? { ...d, seen: read } : d))
+      toast.success(`Đã đánh dấu ${selectedIds.length} thư ${read ? 'đã đọc' : 'chưa đọc'}`)
+      setSelected(new Set())
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'Không đổi được trạng thái')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const doBulkStar = async (starred) => {
+    if (!selectedIds.length) return
+    setBulkBusy(true)
+    try {
+      await bulkSetStar(selectedIds, starred)
+      setRows(list => list.map(r => (selected.has(r.id) ? { ...r, starred } : r)))
+      toast.success(`Đã ${starred ? 'gắn sao' : 'bỏ sao'} ${selectedIds.length} thư`)
+      setSelected(new Set())
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'Không gắn sao được')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const doBulkBlock = async () => {
+    setConfirmBulkBlock(false)
+    if (!selectedIds.length) return
+    setBulkBusy(true)
+    try {
+      const res = await bulkBlockSenders(selectedIds)
+      const d = res.data?.data || {}
+      toast.success(`Đã chặn ${d.senders || 0} địa chỉ — thư mới từ các địa chỉ này sẽ không được lưu`)
+      setSelected(new Set())
+      setOpenId(null)
+      load()
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'Không đánh dấu được')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  // ── Mở / đóng thư ───────────────────────────────────────────────
 
   const openMail = async (row) => {
     scrollMemo.current = listRef.current?.scrollTop || 0
@@ -120,6 +321,7 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
 
   const closeMail = () => {
     setOpenId(null)
+    // Trả lại đúng chỗ đang đứng trước khi mở thư
     requestAnimationFrame(() => {
       if (listRef.current) listRef.current.scrollTop = scrollMemo.current
     })
@@ -138,14 +340,23 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     }
   }
 
+  const markStar = async (row, starred) => {
+    setRows(list => list.map(r => (r.id === row.id ? { ...r, starred } : r)))
+    try {
+      await setMailStar(row.id, starred)
+    } catch (e) {
+      setRows(list => list.map(r => (r.id === row.id ? { ...r, starred: !starred } : r)))
+      toast.error(e?.response?.data?.message || 'Không gắn sao được')
+    }
+  }
+
   const doBlock = async () => {
     const row = confirmBlock
     if (!row) return
     setConfirmBlock(null)
     try {
       const res = await blockSender(row.fromEmail, row.fromName)
-      const removed = res.data?.data?.removedCount
-      toast.success(`Đã đánh dấu rác ${row.fromEmail}${removed ? ` · xóa ${removed} thư` : ''}`)
+      toast.success(`Đã chặn ${row.fromEmail} — thư đã lưu vẫn giữ, thư mới sẽ không được nhận`)
       if (openId === row.id) setOpenId(null)
       load()
     } catch (e) {
@@ -157,7 +368,12 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     setSyncing(true)
     try {
       const res = await syncMailNow()
-      const added = res.data?.data?.added || 0
+      const data = res.data?.data || {}
+      const added = data.added || 0
+      if (data.skipped) {
+        toast('Lượt lấy thư trước chưa xong, thử lại sau vài giây')
+        return
+      }
       toast.success(added > 0 ? `Đã nhận ${added} thư mới` : 'Không có thư mới')
       if (added > 0) load()
     } catch (e) {
@@ -167,17 +383,33 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     }
   }
 
-  const accounts = useMemo(() => {
-    const seen = new Map()
-    rows.forEach(r => { if (r.accountEmail && !seen.has(r.accountEmail)) seen.set(r.accountEmail, r.accountLabel) })
-    return [...seen.entries()].map(([email, label]) => ({ email, label }))
-  }, [rows])
+  const doRepair = async () => {
+    setConfirmRepair(false)
+    setRepairing(true)
+    try {
+      const res = await backfillMailbox(30)
+      const d = res.data?.data || {}
+      if (d.started || d.busy) {
+        toast.success('Đang nạp lại ở nền — nút sẽ hiện tiến độ')
+        startPolling()
+        return
+      }
+      setRepairing(false)
+      toast.error('Chưa nạp lại được')
+    } catch (e) {
+      setRepairing(false)
+      toast.error(e?.response?.data?.message || 'Nạp lại thất bại')
+    }
+  }
+
+
 
   return (
     <div className="h-full min-h-0 overflow-hidden">
       <div className="flex h-full w-[200%] transition-transform duration-300 ease-out"
         style={{ transform: openId ? 'translateX(-50%)' : 'translateX(0)' }}>
 
+        {/* ── Nửa trái: danh sách ── */}
         <div className="w-1/2 h-full min-w-0 flex flex-col min-h-0">
           <div className="shrink-0 flex items-center gap-2 mb-2 flex-wrap">
             <div className="text-base font-bold text-gray-900 flex items-center gap-2">
@@ -188,11 +420,29 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
                 </span>
               )}
             </div>
+
+            {/* Mỗi địa chỉ là một hộp thư riêng — đổi hộp thì nạp lại danh sách
+                của đúng hộp đó, không trộn chung rồi gắn nhãn từng dòng nữa. */}
+            {accounts.length > 0 && (
+              <div className="inline-flex items-center rounded-xl bg-gray-100 p-1 gap-0.5 overflow-x-auto">
+                {accounts.map(a => (
+                  <MailboxTab key={a.email} active={account === a.email}
+                    onClick={() => setAccount(a.email)}
+                    label={a.label} title={a.email} unread={a.unread} />
+                ))}
+              </div>
+            )}
             <div className="flex-1" />
             <button type="button" onClick={() => setBlockedOpen(true)}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold text-gray-600
                 bg-white border border-gray-300 hover:bg-gray-50">
               🚫 Bộ lọc
+            </button>
+            <button type="button" onClick={() => setConfirmRepair(true)} disabled={repairing}
+              title="Kéo lại 30 ngày gần nhất, ghi đè nội dung thư cũ, giữ trạng thái đã đọc và sao"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold text-amber-800
+                bg-amber-50 hover:bg-amber-100 disabled:opacity-50">
+              {repairing ? `⏳ Đang nạp lại ${repairProgress}` : '♻️ Nạp lại'}
             </button>
             <button type="button" onClick={doSync} disabled={syncing}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-700
@@ -201,46 +451,88 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
             </button>
           </div>
 
+          {/* Thanh tìm kiếm */}
           <div className="shrink-0 flex flex-col gap-2 mb-2">
-            <input value={qInput} onChange={e => onSearchChange(e.target.value)}
-              placeholder="Tìm người gửi, tiêu đề, nội dung…"
-              className="w-full px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm
-                outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200
-                placeholder:text-gray-400" />
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0" style={{ flex: '7 1 0%' }}>
+                <input value={qInput} onChange={e => onSearchChange(e.target.value)}
+                  placeholder="Tìm người gửi, tiêu đề, nội dung…"
+                  className="w-full pl-3.5 pr-9 py-2 rounded-lg border border-gray-300
+                    bg-white text-sm outline-none focus:border-blue-500 focus:ring-2
+                    focus:ring-blue-200 placeholder:text-gray-400" />
+                {qInput && (
+                  <button type="button" onClick={clearSearch} title="Xóa từ khóa"
+                    className="absolute right-[10px] top-1/2 -translate-y-1/2 w-5 h-5 rounded
+                      flex items-center justify-center text-gray-400 hover:text-rose-600
+                      hover:bg-rose-50">
+                    ×
+                  </button>
+                )}
+              </div>
+              <div className="min-w-0" style={{ flex: '3 1 0%' }}>
+                <DateRangePicker value={{ from: fromDate, to: toDate }}
+                  onChange={({ from, to }) => { setFromDate(from); setToDate(to) }}
+                  placeholder="Tất cả" />
+              </div>
+            </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               <Chip active={mode === 'contains'} onClick={() => setMode('contains')}>Có chứa</Chip>
               <Chip active={mode === 'exact'} onClick={() => setMode('exact')}>Chính xác</Chip>
               <span className="w-px h-5 bg-gray-200 mx-1" />
               <Chip active={attachOnly} onClick={() => setAttachOnly(v => !v)}>📎 Có đính kèm</Chip>
               <Chip active={unreadOnly} onClick={() => setUnreadOnly(v => !v)}>Chưa đọc</Chip>
-              {accounts.length > 1 && (
-                <>
-                  <span className="w-px h-5 bg-gray-200 mx-1" />
-                  <Chip active={!account} onClick={() => setAccount('')}>Cả hai</Chip>
-                  {accounts.map(a => (
-                    <Chip key={a.email} active={account === a.email} onClick={() => setAccount(a.email)}>
-                      {a.label}
-                    </Chip>
-                  ))}
-                </>
-              )}
+              <Chip active={starredOnly} onClick={() => setStarredOnly(v => !v)}>⭐ Có sao</Chip>
             </div>
           </div>
 
+          {/* Danh sách */}
           <div ref={listRef} onScroll={onScroll}
             className="flex-1 min-h-0 overflow-auto rounded-2xl border border-gray-200 bg-white">
+
+            <div className="sticky top-0 z-10 flex items-center gap-3 px-3 py-2
+              bg-gray-50 border-b border-gray-200">
+              <input type="checkbox" className="w-4 h-4 shrink-0 cursor-pointer"
+                checked={allSelected} disabled={rows.length === 0}
+                onChange={toggleAll}
+                title={allSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả thư đang tải'} />
+
+              {selected.size === 0 ? (
+                <span className="text-[11px] text-gray-500">
+                  {rows.length > 0 ? 'Chọn tất cả thư đang tải' : 'Không có thư'}
+                </span>
+              ) : (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-bold text-gray-700">
+                    Đã chọn {selected.size}
+                  </span>
+                  <BulkBtn onClick={() => doBulkRead(true)} disabled={bulkBusy}>📩 Đã đọc</BulkBtn>
+                  <BulkBtn onClick={() => doBulkRead(false)} disabled={bulkBusy}>📭 Chưa đọc</BulkBtn>
+                  <BulkBtn onClick={() => doBulkStar(true)} disabled={bulkBusy} tone="amber">⭐ Gắn sao</BulkBtn>
+                  <BulkBtn onClick={() => doBulkStar(false)} disabled={bulkBusy} tone="amber">☆ Bỏ sao</BulkBtn>
+                  <BulkBtn onClick={() => setConfirmBulkBlock(true)} disabled={bulkBusy} tone="rose">
+                    🚫 Đánh dấu rác
+                  </BulkBtn>
+                  <BulkBtn onClick={() => setSelected(new Set())} disabled={bulkBusy}>Bỏ chọn</BulkBtn>
+                </div>
+              )}
+            </div>
+
             {loading ? (
               <div className="py-16 text-center text-sm text-gray-400">Đang tải hộp thư…</div>
             ) : rows.length === 0 ? (
               <div className="py-16 text-center text-sm text-gray-400">
-                {q || attachOnly || unreadOnly ? 'Không có thư nào khớp.' : 'Hộp thư trống.'}
+                {q || attachOnly || unreadOnly || starredOnly || fromDate || toDate
+                  ? 'Không có thư nào khớp.' : 'Hộp thư trống.'}
               </div>
             ) : (
               <div className="divide-y divide-gray-100">
-                {rows.map(r => (
+                {rows.map((r, i) => (
                   <MailRow key={r.id} row={r}
+                    checked={selected.has(r.id)}
+                    onCheck={(shift) => toggleOne(r, i, shift)}
                     onOpen={() => openMail(r)}
                     onToggleRead={() => markRead(r, !r.seen)}
+                    onToggleStar={() => markStar(r, !r.starred)}
                     onBlock={() => setConfirmBlock(r)} />
                 ))}
                 {loadingMore && (
@@ -251,10 +543,13 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
           </div>
 
           <div className="shrink-0 pt-1.5 text-[11px] text-gray-500">
-            {loading ? 'Đang tải…' : `${rows.length}/${total} thư`}
+            {loading
+              ? 'Đang tải…'
+              : `${rows.length}/${total} thư${page >= totalPages - 1 ? ' · đã tải hết' : ''}`}
           </div>
         </div>
 
+        {/* ── Nửa phải: nội dung thư ── */}
         <div className="w-1/2 h-full min-w-0 overflow-hidden">
           {openId && (
             <MailDetail
@@ -282,11 +577,34 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
         <BlockedSendersModal onClose={() => setBlockedOpen(false)} onChanged={load} />
       )}
 
+      {confirmRepair && (
+        <ConfirmModal
+          open
+          title="Nạp lại hộp thư"
+          message="Kéo lại 30 ngày gần nhất của cả hộp đến và hộp đã gửi, ghi đè nội dung thư đã lưu để lấy đủ chuỗi hội thoại và ảnh trong chữ ký. Trạng thái đã đọc, gắn sao và danh sách chặn giữ nguyên."
+          confirmLabel="Nạp lại"
+          onConfirm={doRepair}
+          onCancel={() => setConfirmRepair(false)}
+        />
+      )}
+
+      {confirmBulkBlock && (
+        <ConfirmModal
+          open
+          title="Đánh dấu rác hàng loạt"
+          message={`Chặn toàn bộ địa chỉ người gửi của ${selected.size} thư đang chọn, ở tất cả các hộp thư? Thư đã lưu vẫn giữ nguyên.`}
+          confirmLabel="Đánh dấu rác"
+          danger
+          onConfirm={doBulkBlock}
+          onCancel={() => setConfirmBulkBlock(false)}
+        />
+      )}
+
       {confirmBlock && (
         <ConfirmModal
           open
           title="Đánh dấu rác"
-          message={`Không lưu thư từ "${confirmBlock.fromEmail}" nữa? Các thư đã lưu của địa chỉ này cũng bị xóa khỏi hệ thống.`}
+          message={`Không lưu thư từ "${confirmBlock.fromEmail}" nữa, ở tất cả các hộp thư? Thư đã lưu vẫn giữ nguyên — muốn dọn thì vào Bộ lọc bấm "Xoá thư đã lưu".`}
           confirmLabel="Đánh dấu rác"
           danger
           onConfirm={doBlock}
@@ -297,53 +615,131 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   )
 }
 
-function MailRow({ row, onOpen, onToggleRead, onBlock }) {
+/**
+ * 1 dòng thư: ô chọn, người gửi (kèm badge hộp nhận), tiêu đề, giờ.
+ * Thư chưa đọc in đậm + có chấm xanh; thư gắn sao nền vàng + ⭐.
+ */
+function MailRow({ row, checked, onCheck, onOpen, onToggleRead, onToggleStar, onBlock }) {
   const unseen = !row.seen
+  const files = row.attachmentNames || []
+  const snippet = (row.snippet || '').length > SNIPPET_MAX
+    ? row.snippet.slice(0, SNIPPET_MAX).trimEnd() + '…'
+    : row.snippet
+
+  const tone = checked
+    ? 'bg-blue-100 hover:bg-blue-100'
+    : row.starred
+      ? 'bg-amber-50 hover:bg-amber-100'
+      : unseen
+        ? 'bg-blue-50/40 hover:bg-blue-50/70'
+        : 'bg-white hover:bg-blue-50/70'
+
   return (
-    <div className={`group flex items-center gap-3 px-3 py-2.5 cursor-pointer
-      ${unseen ? 'bg-blue-50/40' : 'bg-white'} hover:bg-blue-50/70`}
+    <div className={`group flex items-start gap-2.5 px-3 py-2.5 cursor-pointer transition-colors ${tone}`}
       onClick={onOpen}>
 
-      <span className={`shrink-0 w-2 h-2 rounded-full ${unseen ? 'bg-blue-600' : 'bg-gray-200'}`} />
+      <input type="checkbox" checked={checked}
+        onClick={e => { e.stopPropagation(); onCheck(e.shiftKey) }}
+        onChange={() => {}}
+        className="shrink-0 mt-1 w-4 h-4 cursor-pointer" />
 
-      <div className="shrink-0 w-[190px] sm:w-[230px] min-w-0 flex items-center gap-1.5"
-        title={`${row.accountLabel} · ${senderFull(row.fromName, row.fromEmail)}`}>
-        <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-          {row.accountLabel}
-        </span>
+      <span className={`shrink-0 mt-1.5 w-2 h-2 rounded-full
+        ${unseen ? 'bg-blue-600' : 'bg-gray-200'}`} />
+
+      <button type="button" title={row.starred ? 'Bỏ sao' : 'Gắn sao'}
+        onClick={e => { e.stopPropagation(); onToggleStar() }}
+        className={`shrink-0 w-6 h-6 rounded flex items-center justify-center text-sm
+          ${row.starred ? 'text-amber-800' : 'text-gray-300 hover:text-amber-800'}`}>
+        {row.starred ? '⭐' : '☆'}
+      </button>
+
+      <div className="shrink-0 w-[290px] sm:w-[330px] min-w-0 flex items-center gap-1.5"
+        title={senderFull(row.fromName, row.fromEmail)}>
         <span className={`truncate text-sm ${unseen ? 'font-bold text-gray-900' : 'text-gray-700'}`}>
-          {senderLabel(row.fromName, row.fromEmail)}
+          {senderLabel(row.fromName, row.fromEmail, 52)}
         </span>
+        {/* Số thư trong chuỗi nằm ngay sau tên người gửi, không chen vào phần
+            trích nội dung nữa */}
+        {row.threadCount > 1 && (
+          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700
+            text-[10px] font-bold">
+            💬 {row.threadCount}
+          </span>
+        )}
       </div>
 
       <div className="flex-1 min-w-0">
         <div className={`truncate text-sm ${unseen ? 'font-semibold text-gray-900' : 'text-gray-700'}`}>
           {row.hasAttachment && <span className="mr-1">📎</span>}
           {row.subject || '(Không có tiêu đề)'}
-          {row.snippet && (
-            <span className="ml-2 font-normal text-gray-400">— {row.snippet}</span>
+          {snippet && (
+            <span className="ml-2 font-normal text-gray-400">— {snippet}</span>
           )}
         </div>
+
+        {files.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {files.map((name, i) => (
+              <span key={`${name}-${i}`} title={name}
+                className="max-w-[260px] truncate px-1.5 py-0.5 rounded bg-gray-100
+                  text-[10px] text-gray-600 border border-gray-200">
+                📎 {name}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="shrink-0 flex items-center gap-1">
         <button type="button" title={row.seen ? 'Đánh dấu chưa đọc' : 'Đánh dấu đã đọc'}
           onClick={e => { e.stopPropagation(); onToggleRead() }}
-          className="hidden group-hover:flex w-7 h-7 rounded-lg items-center justify-center
-            text-gray-500 hover:bg-gray-100 text-xs">
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-xs
+            text-gray-500 hover:bg-gray-100 opacity-0 group-hover:opacity-100 transition-opacity">
           {row.seen ? '📩' : '📭'}
         </button>
         <button type="button" title="Đánh dấu rác — không lưu thư từ địa chỉ này nữa"
           onClick={e => { e.stopPropagation(); onBlock() }}
-          className="hidden group-hover:flex w-7 h-7 rounded-lg items-center justify-center
-            text-rose-600 hover:bg-rose-50 text-xs">
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-xs
+            text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 transition-opacity">
           🚫
         </button>
-        <span className="w-12 text-right text-[11px] text-gray-500 font-mono">
-          {fmtShort(row.sentAt)}
+        <span className="w-[132px] text-right text-[11px] text-gray-500 font-mono">
+          {fmtFull(row.sentAt)}
         </span>
       </div>
     </div>
+  )
+}
+
+function BulkBtn({ onClick, disabled, tone, children }) {
+  const skin = tone === 'rose'
+    ? 'text-rose-700 bg-rose-50 hover:bg-rose-100'
+    : tone === 'amber'
+      ? 'text-amber-800 bg-amber-50 hover:bg-amber-100'
+      : 'text-gray-700 bg-white border border-gray-300 hover:bg-gray-50'
+  return (
+    <button type="button" onClick={onClick} disabled={disabled}
+      className={`px-2 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50 ${skin}`}>
+      {children}
+    </button>
+  )
+}
+
+/** Một hộp thư trong thanh chọn — tên hộp + số thư chưa đọc của riêng nó. */
+function MailboxTab({ active, onClick, label, title, unread }) {
+  return (
+    <button type="button" onClick={onClick} title={title || label}
+      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition
+        inline-flex items-center gap-1.5
+        ${active ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
+      {label}
+      {unread > 0 && (
+        <span className={`px-1.5 rounded-full text-[10px] font-bold
+          ${active ? 'bg-blue-100 text-blue-700' : 'bg-gray-200 text-gray-600'}`}>
+          {unread}
+        </span>
+      )}
+    </button>
   )
 }
 

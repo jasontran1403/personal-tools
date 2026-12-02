@@ -67,6 +67,10 @@ export const uploadTicketFace = (ticketId, file) => {
 export const deleteTicketFace = (ticketId) =>
   api.delete(`/api/tools/vmb/tickets/${ticketId}/face`)
 
+// 2026-12-02: một scope mặt vé giữ được nhiều file → xoá theo id từng file
+export const deleteFaceFile = (fileId) =>
+  api.delete(`/api/tools/vmb/bookings/faces/${fileId}`)
+
 // ── BOOKING PROOFS (file bằng chứng) ─────────────────────────
 //
 // Independent of sharedTicketFace. ticketId null = chung; not null = riêng khách.

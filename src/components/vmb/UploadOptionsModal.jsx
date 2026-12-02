@@ -206,8 +206,10 @@ function PassengerPickerModal({ booking, onPick, onClose }) {
               </div>
             </div>
             <div className="text-xs shrink-0 ml-2">
-              {t.ticketFace
-                ? <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold">Có file</span>
+              {(t.ticketFaces?.length || (t.ticketFace ? 1 : 0)) > 0
+                ? <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold">
+                    {t.ticketFaces?.length || 1} file
+                  </span>
                 : <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 font-semibold">Chưa có</span>}
             </div>
           </button>
