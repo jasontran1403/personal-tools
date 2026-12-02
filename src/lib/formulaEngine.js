@@ -528,6 +528,10 @@ export function parseLiteral(s) {
 
   if (/^-?\d+(\.\d+)?%$/.test(t)) return parseFloat(t) / 100
   if (/^0\d+$/.test(t)) return s
+  // Quá 15 chữ số là vượt độ chính xác của số thực 64 bit: chuyển thành số
+  // sẽ làm tròn và hiện ra dạng 1.23e+23. Mã đơn hàng, số thẻ, số tài khoản
+  // dài đều rơi vào đây — giữ nguyên chuỗi người dùng đã gõ.
+  if (t.replace(/[-.,]/g, '').length > 15) return s
 
   const n = Number(t.replace(/,/g, ''))
   if (!Number.isNaN(n) && /^[-+]?[\d.,]+(e[-+]?\d+)?$/i.test(t)) return n

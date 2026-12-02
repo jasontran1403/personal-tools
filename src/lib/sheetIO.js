@@ -11,7 +11,7 @@ import { colToLetter, cellKey, addressOf, Engine, formatValue, isError } from '.
  * Mô hình dữ liệu trong bộ nhớ — cố ý phẳng để React so sánh nhanh:
  *   sheet = { name, rows, cols, cells: { 'r,c': { v, s } }, colWidths: { c: px }, rowHeights: { r: px } }
  *   v = chuỗi người dùng gõ (bắt đầu bằng '=' là công thức)
- *   s = { bold, italic, underline, align, color, bg, fontSize, numFmt, wrap }
+ *   s = { bold, italic, underline, align, valign, color, bg, font, fontSize, numFmt, wrap }
  */
 
 export const DEFAULT_ROWS = 60
@@ -134,6 +134,7 @@ function styleOf(cell) {
   if (s.font?.italic)    out.italic = true
   if (s.font?.underline) out.underline = true
   if (s.font?.sz)        out.fontSize = s.font.sz
+  if (s.font?.name)      out.font = s.font.name
   if (s.font?.color?.rgb) out.color = '#' + String(s.font.color.rgb).slice(-6)
 
   // fgColor chứ không phải bgColor: với pattern "solid" thì SheetJS đặt màu nền
@@ -144,6 +145,7 @@ function styleOf(cell) {
   }
 
   if (s.alignment?.horizontal) out.align = s.alignment.horizontal
+  if (s.alignment?.vertical) out.valign = s.alignment.vertical === 'middle' ? 'center' : s.alignment.vertical
   if (s.alignment?.wrapText) out.wrap = true
 
   const b = s.border
@@ -319,7 +321,7 @@ function textWidth(text, style) {
   const size = style?.fontSize || GRID_FONT_SIZE
   const ctx = measureCtx()
   if (!ctx) return t.length * size * 0.58
-  ctx.font = `${style?.italic ? 'italic ' : ''}${style?.bold ? '700 ' : '400 '}${size}px ${GRID_FONT_FAMILY}`
+  ctx.font = `${style?.italic ? 'italic ' : ''}${style?.bold ? '700 ' : '400 '}${size}px ${style?.font ? `"${style.font}", ` : ''}${GRID_FONT_FAMILY}`
   return ctx.measureText(t).width
 }
 
@@ -396,6 +398,41 @@ export function autoFit(sheet) {
   sheet.rowHeights = rowHeights
 
   return sheet
+}
+
+
+/**
+ * Chỉ nới chiều cao của những dòng được nêu, giữ nguyên độ rộng cột. Dùng khi
+ * bật xuống dòng cho một vùng: chữ đã ngắt dòng rồi nhưng dòng vẫn cao 24px
+ * nên phần sau bị cắt, nhìn như wrap không chạy.
+ */
+export function autoFitRows(sheet, rowList) {
+  const want = new Set(rowList)
+  if (!want.size) return sheet
+  const engine = new Engine((r, c) => sheet.cells[cellKey(r, c)]?.v ?? null)
+  const rowHeights = { ...sheet.rowHeights }
+
+  for (const r of want) rowHeights[r] = DEFAULT_ROW_HEIGHT
+
+  for (const key of Object.keys(sheet.cells)) {
+    const [r, c] = key.split(',').map(Number)
+    if (!want.has(r)) continue
+    const st = sheet.cells[key]?.s || {}
+    if (!st.wrap) continue
+    const value = engine.value(r, c)
+    if (isError(value)) continue
+    const text = formatValue(value, st.numFmt)
+    if (!text) continue
+    const inner = (sheet.colWidths?.[c] || DEFAULT_COL_WIDTH) - COL_PADDING
+    const lines = countWrappedLines(text, inner, st)
+    if (lines <= 1) continue
+    const h = Math.max(DEFAULT_ROW_HEIGHT, lines * WRAP_LINE_H + WRAP_PAD_Y)
+    if (h > rowHeights[r]) rowHeights[r] = h
+  }
+
+  for (const r of want) if (rowHeights[r] === DEFAULT_ROW_HEIGHT) delete rowHeights[r]
+
+  return { ...sheet, rowHeights }
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -486,25 +523,25 @@ function toXlsxCell(cell, engine, r, c) {
   const s = cell.s
   if (s) {
     out.s = {}
-    if (s.bold || s.italic || s.underline || s.color || s.fontSize) {
+    if (s.bold || s.italic || s.underline || s.color || s.fontSize || s.font) {
       out.s.font = {}
       if (s.bold)      out.s.font.bold = true
       if (s.italic)    out.s.font.italic = true
       if (s.underline) out.s.font.underline = true
       if (s.fontSize)  out.s.font.sz = s.fontSize
+      if (s.font)      out.s.font.name = s.font
       if (s.color)     out.s.font.color = { rgb: s.color.replace('#', '').toUpperCase() }
     }
     if (s.bg) {
       // patternType phải là "solid", thiếu nó thì Excel bỏ qua màu nền
       out.s.fill = { patternType: 'solid', fgColor: { rgb: s.bg.replace('#', '').toUpperCase() } }
     }
-    if (s.align || s.wrap) {
+    if (s.align || s.valign || s.wrap) {
       out.s.alignment = {}
       if (s.align) out.s.alignment.horizontal = s.align
-      if (s.wrap) {
-        out.s.alignment.wrapText = true
-        out.s.alignment.vertical = 'top'
-      }
+      if (s.wrap) out.s.alignment.wrapText = true
+      if (s.valign) out.s.alignment.vertical = s.valign === 'center' ? 'middle' : s.valign
+      else if (s.wrap) out.s.alignment.vertical = 'top'
     }
     if (s.border) {
       const line = { style: 'thin', color: { rgb: 'FF9CA3AF' } }

@@ -1,8 +1,9 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import {
-  Engine, cellKey, cellLabel, colToLetter, formatValue, isError, addressOf,
+  Engine, cellKey, cellLabel, colToLetter, letterToCol, formatValue, isError, addressOf,
 } from '../../lib/formulaEngine'
-import { parseClipboardTable, autoFit, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT } from '../../lib/sheetIO'
+import { parseClipboardTable, autoFit, autoFitRows, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT } from '../../lib/sheetIO'
 
 /**
  * Lưới bảng tính sửa được — kiểu Google Sheets.
@@ -30,6 +31,15 @@ const PALETTE = [
   '#eff6ff', '#faf5ff', '#fdf2f8', '#f1f5f9', '#e2e8f0',
 ]
 
+const FONTS = [
+  'Arial', 'Calibri', 'Times New Roman', 'Tahoma', 'Verdana',
+  'Courier New', 'Georgia', 'Roboto', 'Be Vietnam Pro',
+]
+
+const SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 48]
+
+const ALIGN_ICON = { left: '⬅', center: '↔', right: '➡' }
+
 const TEXT_COLORS = [
   '#111827', '#dc2626', '#ea580c', '#ca8a04', '#16a34a',
   '#2563eb', '#7c3aed', '#db2777', '#64748b',
@@ -49,6 +59,12 @@ export default function SheetEditor({
   const [showBorders, setShowBorders] = useState(false)
   const [showFreeze, setShowFreeze] = useState(false)
   const [showFx, setShowFx] = useState(false)
+  const [showFont, setShowFont] = useState(false)
+  const [showSize, setShowSize] = useState(false)
+  const [showAlign, setShowAlign] = useState(false)
+  const [fillTo, setFillTo] = useState(null)
+  /** Các vùng chọn rời rạc đã chốt bằng Ctrl/Cmd + bấm; vùng đang thao tác là `sel` */
+  const [extraSel, setExtraSel] = useState([])
 
   const scrollRef = useRef(null)
   const editRef   = useRef(null)
@@ -63,6 +79,79 @@ export default function SheetEditor({
   /** Tham chiếu chèn gần nhất — giữ lại để Shift + bấm còn biết mở rộng từ đâu */
   const lastPointRef = useRef(null)
   const resizeRef = useRef(null)      // đang kéo giãn cột
+  const colorsRef = useRef(null)
+  const bordersRef = useRef(null)
+  const fxRef     = useRef(null)
+  const freezeRef = useRef(null)
+  const fontRef   = useRef(null)
+  const sizeRef   = useRef(null)
+  const alignRef  = useRef(null)
+  const alignTimer = useRef(null)
+  const fillRef   = useRef(null)      // vùng nguồn đang kéo điền
+  const fillToRef = useRef(null)
+  const applyFillRef = useRef(null)
+  const histRef   = useRef({ past: [], future: [], name: null })
+  const rootRef   = useRef(null)
+  const undoRef   = useRef(null)
+  const redoRef   = useRef(null)
+  const sheetRef  = useRef(sheet)
+  sheetRef.current = sheet
+
+  /**
+   * Hoàn tác / Làm lại. `sheet` do component cha giữ nên lịch sử nằm ở đây:
+   * trước mỗi lần đổi, cất bản hiện tại vào ngăn `past`. Đổi sang trang khác
+   * thì xoá lịch sử, kẻo Ctrl+Z lại kéo dữ liệu của trang cũ sang.
+   */
+  if (histRef.current.name !== sheet.name) {
+    histRef.current = { past: [], future: [], name: sheet.name }
+  }
+
+  const commit = useCallback(next => {
+    const h = histRef.current
+    h.past.push(sheetRef.current)
+    if (h.past.length > 80) h.past.shift()
+    h.future = []
+    onChange(next)
+  }, [onChange])
+
+  const undo = () => {
+    const h = histRef.current
+    if (!h.past.length) return
+    h.future.push(sheetRef.current)
+    onChange(h.past.pop())
+  }
+
+  const redo = () => {
+    const h = histRef.current
+    if (!h.future.length) return
+    h.past.push(sheetRef.current)
+    onChange(h.future.pop())
+  }
+
+  undoRef.current = undo
+  redoRef.current = redo
+
+  /**
+   * Ctrl/Cmd + Z bắt ở cấp cửa sổ: sau khi bấm một nút trên thanh công cụ thì
+   * tiêu điểm nằm ở nút đó chứ không ở lưới, phím tắt gắn trên lưới sẽ không
+   * nhận được. Vẫn nhường lại khi con trỏ đang ở trong một ô nhập.
+   */
+  useEffect(() => {
+    const onKey = e => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      const k = e.key.toLowerCase()
+      if (k !== 'z' && k !== 'y') return
+      const el = document.activeElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      const root = rootRef.current
+      if (root && el && el !== document.body && !root.contains(el)) return
+      e.preventDefault()
+      if (k === 'y' || e.shiftKey) redoRef.current?.()
+      else undoRef.current?.()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // ── Tính lại toàn bộ khi dữ liệu đổi ──────────────────────────────
   // Engine mới mỗi lần cells đổi; nó tự nhớ kết quả từng ô nên một lượt vẽ
@@ -143,7 +232,7 @@ export default function SheetEditor({
 
 
   /** Ghi nhiều ô một lượt — dán bảng lớn mà set từng ô thì React vẽ lại N lần */
-  const patchCells = useCallback((updates, extra = {}) => {
+  const patchCells = useCallback((updates, extra = {}, transform) => {
     if (readOnly) return
     const cells = { ...sheet.cells }
     let maxR = sheet.rows - 1
@@ -165,17 +254,21 @@ export default function SheetEditor({
       maxC = Math.max(maxC, c)
     }
 
-    onChange({
+    const next = {
       ...sheet,
       ...extra,
       cells,
       // Dán dữ liệu vượt khỏi bảng thì tự nới, không bắt người dùng thêm dòng tay
       rows: Math.max(sheet.rows, maxR + 1),
       cols: Math.max(sheet.cols, maxC + 1),
-    })
-  }, [sheet, onChange, readOnly])
+    }
+    commit(transform ? transform(next) : next)
+  }, [sheet, commit, readOnly])
 
-  const setCell = (r, c, v) => patchCells([{ r, c, v }])
+  const setCell = (r, c, v) => patchCells(
+    [{ r, c, v }], {},
+    styleAt(r, c)?.wrap ? (next => autoFitRows(next, [r])) : undefined
+  )
 
   // ── Vùng chọn ────────────────────────────────────────────────
 
@@ -184,10 +277,44 @@ export default function SheetEditor({
     c1: Math.min(sel.c, sel.c2), c2: Math.max(sel.c, sel.c2),
   }), [sel])
 
-  const inSelection = (r, c) =>
-    r >= bounds.r1 && r <= bounds.r2 && c >= bounds.c1 && c <= bounds.c2
+  const ranges = useMemo(() => [...extraSel, bounds], [extraSel, bounds])
 
-  const selectedCount = (bounds.r2 - bounds.r1 + 1) * (bounds.c2 - bounds.c1 + 1)
+  const inRange = (g, r, c) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2
+
+  const inSelection = (r, c) => ranges.some(g => inRange(g, r, c))
+
+  /** Duyệt mọi ô đang chọn, không lặp ô nằm trong hai vùng chồng nhau */
+  const eachSelected = cb => {
+    const seen = new Set()
+    for (const g of ranges) {
+      for (let r = g.r1; r <= g.r2; r++) {
+        for (let c = g.c1; c <= g.c2; c++) {
+          const k = cellKey(r, c)
+          if (seen.has(k)) continue
+          seen.add(k)
+          cb(r, c, g)
+        }
+      }
+    }
+  }
+
+  const selectedCount = useMemo(() => {
+    let n = 0
+    const seen = new Set()
+    for (const g of ranges) {
+      for (let r = g.r1; r <= g.r2; r++) {
+        for (let c = g.c1; c <= g.c2; c++) {
+          const k = cellKey(r, c)
+          if (seen.has(k)) continue
+          seen.add(k)
+          n++
+        }
+      }
+    }
+    return n
+  }, [ranges])
+
+  const multi = extraSel.length > 0
 
   // ── Gộp ô ────────────────────────────────────────────────────
   // Mỗi ô bị phủ đều trỏ về cùng một bản ghi vùng gộp, tra O(1) lúc vẽ.
@@ -208,14 +335,14 @@ export default function SheetEditor({
     m.r2 < bounds.r1 || m.r1 > bounds.r2 || m.c2 < bounds.c1 || m.c1 > bounds.c2
 
   const toggleMerge = () => {
-    if (readOnly) return
+    if (readOnly || multi) return
     const kept = merges.filter(outsideSelection)
     if (kept.length !== merges.length) {
-      onChange({ ...sheet, merges: kept })
+      commit({ ...sheet, merges: kept })
       return
     }
     if (selectedCount < 2) return
-    onChange({
+    commit({
       ...sheet,
       merges: [...kept, { r1: bounds.r1, c1: bounds.c1, r2: bounds.r2, c2: bounds.c2 }],
     })
@@ -226,44 +353,42 @@ export default function SheetEditor({
   // ── Viền ô ───────────────────────────────────────────────────
   const applyBorder = kind => {
     const updates = []
-    for (let r = bounds.r1; r <= bounds.r2; r++) {
-      for (let c = bounds.c1; c <= bounds.c2; c++) {
-        let border
-        if (kind === 'none') {
-          border = undefined
-        } else if (kind === 'all') {
-          border = { t: true, b: true, l: true, r: true }
-        } else if (kind === 'outer') {
-          const edge = {}
-          if (r === bounds.r1) edge.t = true
-          if (r === bounds.r2) edge.b = true
-          if (c === bounds.c1) edge.l = true
-          if (c === bounds.c2) edge.r = true
-          border = Object.keys(edge).length ? edge : undefined
-        } else {
-          const onEdge =
-            (kind === 't' && r === bounds.r1) || (kind === 'b' && r === bounds.r2)
-            || (kind === 'l' && c === bounds.c1) || (kind === 'r' && c === bounds.c2)
-          const cur = styleAt(r, c)?.border
-          border = onEdge ? { ...(cur || {}), [kind]: true } : cur
-        }
-        updates.push({ r, c, s: { border } })
+    eachSelected((r, c, g) => {
+      let border
+      if (kind === 'none') {
+        border = undefined
+      } else if (kind === 'all') {
+        border = { t: true, b: true, l: true, r: true }
+      } else if (kind === 'outer') {
+        const edge = {}
+        if (r === g.r1) edge.t = true
+        if (r === g.r2) edge.b = true
+        if (c === g.c1) edge.l = true
+        if (c === g.c2) edge.r = true
+        border = Object.keys(edge).length ? edge : undefined
+      } else {
+        const onEdge =
+          (kind === 't' && r === g.r1) || (kind === 'b' && r === g.r2)
+          || (kind === 'l' && c === g.c1) || (kind === 'r' && c === g.c2)
+        const cur = styleAt(r, c)?.border
+        border = onEdge ? { ...(cur || {}), [kind]: true } : cur
       }
-    }
+      updates.push({ r, c, s: { border } })
+    })
     patchCells(updates)
     setShowBorders(false)
   }
 
   // ── Cố định dòng / cột ───────────────────────────────────────
   const setFreeze = (rows, cols) => {
-    onChange({ ...sheet, freeze: { rows, cols } })
+    commit({ ...sheet, freeze: { rows, cols } })
     setShowFreeze(false)
   }
 
   // ── Co giãn vừa nội dung ─────────────────────────────────────
   const runAutoFit = () => {
     if (readOnly) return
-    onChange(autoFit({ ...sheet, colWidths: {}, rowHeights: {} }))
+    commit(autoFit({ ...sheet, colWidths: {}, rowHeights: {} }))
   }
 
   // ── Chèn công thức cho vùng đang chọn ────────────────────────
@@ -276,7 +401,10 @@ export default function SheetEditor({
     const arg = range => (wrap ? wrap(range) : range)
 
     if (r1 === r2 && c1 === c2) {
-      beginEdit(r1, c1, `=${fn}(${wrap ? arg('') : ''})`)
+      const inner = wrap ? arg('') : ''
+      // Con trỏ đặt NGAY TRONG ngoặc, không phải cuối chuỗi: có vậy bấm lên
+      // lưới mới hiểu là đang chờ tham chiếu để chèn địa chỉ ô.
+      beginEdit(r1, c1, `=${fn}(${inner})`, 1 + fn.length + 1 + inner.length)
       return
     }
     if (r2 > r1) {
@@ -308,29 +436,48 @@ export default function SheetEditor({
     const target = selectedCount > 1
       ? { r: r1, c: c2 + 1 }
       : { r: r1, c: c1 }
-    beginEdit(target.r, target.c, `=${fn}(, ${table}, 2, FALSE)`)
+    beginEdit(target.r, target.c, `=${fn}(, ${table}, 2, FALSE)`, 1 + fn.length + 1)
   }
 
   /** Tổng nhanh của vùng đang chọn, hiện ở thanh dưới như Excel */
   const quickStats = useMemo(() => {
     if (selectedCount < 2) return null
     let sum = 0, count = 0
-    for (let r = bounds.r1; r <= bounds.r2; r++) {
-      for (let c = bounds.c1; c <= bounds.c2; c++) {
-        const v = engine.value(r, c)
-        if (typeof v === 'number' && Number.isFinite(v)) { sum += v; count++ }
+    const seen = new Set()
+    for (const g of ranges) {
+      for (let r = g.r1; r <= g.r2; r++) {
+        for (let c = g.c1; c <= g.c2; c++) {
+          const k = cellKey(r, c)
+          if (seen.has(k)) continue
+          seen.add(k)
+          const v = engine.value(r, c)
+          if (typeof v === 'number' && Number.isFinite(v)) { sum += v; count++ }
+        }
       }
     }
     return count ? { sum, count, avg: sum / count } : null
-  }, [bounds, selectedCount, engine])
+  }, [ranges, selectedCount, engine])
 
   // ── Bắt đầu / kết thúc sửa ô ───────────────────────────────────
 
-  const beginEdit = (r, c, initial) => {
+  /**
+   * Trả tiêu điểm về lưới sau khi đóng ô nhập. Thiếu bước này thì ô nhập bị
+   * gỡ khỏi DOM, tiêu điểm rơi về <body>, và dù con trỏ chọn đã nhảy xuống ô
+   * dưới thì gõ phím cũng không vào đâu cả — phải bấm chuột mới nhập tiếp được.
+   */
+  const focusGrid = () => requestAnimationFrame(() => {
+    // Trừ khi tiêu điểm đã sang một ô nhập khác — bấm vào thanh công thức
+    // chẳng hạn — thì để yên, giành lại là cướp mất con trỏ của người dùng.
+    const el = document.activeElement
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
+    scrollRef.current?.focus()
+  })
+
+  const beginEdit = (r, c, initial, caret) => {
     if (readOnly) return
     pointRef.current = null
     lastPointRef.current = null
-    setEditing({ r, c, draft: initial !== undefined ? initial : String(rawAt(r, c)) })
+    setEditing({ r, c, draft: initial !== undefined ? initial : String(rawAt(r, c)), caret })
   }
 
   const commitEdit = (move = 'down') => {
@@ -343,9 +490,10 @@ export default function SheetEditor({
 
     if (move === 'down')  selectCell(Math.min(r + 1, sheet.rows - 1), c)
     if (move === 'right') selectCell(r, Math.min(c + 1, sheet.cols - 1))
+    focusGrid()
   }
 
-  const cancelEdit = () => { pointRef.current = null; setEditing(null) }
+  const cancelEdit = () => { pointRef.current = null; setEditing(null); focusGrid() }
 
   // ═══════════════════════════════════════════════════════════
   // Nhập công thức
@@ -464,7 +612,29 @@ export default function SheetEditor({
     setSel(prev => ({ ...prev, r2: r, c2: c }))
   }
 
+  /**
+   * Đoạn tham chiếu nằm sát ngay trước con trỏ, nếu có. Bấm lên lưới lúc đó
+   * nghĩa là "đổi sang ô vừa bấm" chứ không phải chèn thêm một tham chiếu nữa
+   * — giống hệt Excel.
+   */
+  const refBeforeCaret = (draft, caret) => {
+    const m = /(\$?[A-Za-z]{1,3}\$?\d+)(:\$?[A-Za-z]{1,3}\$?\d+)?$/.exec(draft.slice(0, caret))
+    if (!m) return null
+    return { start: caret - m[0].length, len: m[0].length }
+  }
+
+  const replaceRefFromGrid = (prev, r, c) => {
+    const draft = String(editing.draft)
+    const ref = cellLabel(r, c)
+    const next = draft.slice(0, prev.start) + ref + draft.slice(prev.start + prev.len)
+    pointRef.current = { start: prev.start, anchor: { r, c } }
+    lastPointRef.current = { start: prev.start, anchor: { r, c } }
+    setDraftWithCaret(next, prev.start + ref.length)
+    setSel({ r, c, r2: r, c2: c })
+  }
+
   const selectCell = (r, c, extend = false) => {
+    if (!extend) setExtraSel([])
     setSel(prev => extend ? { ...prev, r2: r, c2: c } : { r, c, r2: r, c2: c })
     scrollIntoView(r, c)
   }
@@ -495,11 +665,40 @@ export default function SheetEditor({
     if (editing && editRef.current) {
       editRef.current.focus()
       const len = editRef.current.value.length
-      editRef.current.setSelectionRange(len, len)
+      const at = editing.caret == null ? len : Math.min(editing.caret, len)
+      editRef.current.setSelectionRange(at, at)
     }
   }, [editing?.r, editing?.c])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Bàn phím ────────────────────────────────────────────────
+
+  /** Ô cuối cùng còn dữ liệu theo một hướng — nền của Ctrl + mũi tên */
+  const dataEdge = (r, c, dr, dc) => {
+    const maxR = sheet.rows - 1
+    const maxC = sheet.cols - 1
+    const has = (a, b) => String(rawAt(a, b) ?? '') !== ''
+    const ok = (a, b) => a >= 0 && a <= maxR && b >= 0 && b <= maxC
+    let nr = r, nc = c
+    if (!ok(nr + dr, nc + dc)) return { r, c }
+    if (has(nr + dr, nc + dc)) {
+      while (ok(nr + dr * 2, nc + dc * 2) && has(nr + dr * 2, nc + dc * 2)) { nr += dr; nc += dc }
+      return { r: nr + dr, c: nc + dc }
+    }
+    while (ok(nr + dr, nc + dc) && !has(nr + dr, nc + dc)) { nr += dr; nc += dc }
+    return { r: nr, c: nc }
+  }
+
+  const cutSelection = () => {
+    copySelection()
+    const updates = []
+    eachSelected((r, c) => updates.push({ r, c, v: '' }))
+    patchCells(updates)
+  }
+
+  const selectAll = () => {
+    setExtraSel([])
+    setSel({ r: 0, c: 0, r2: sheet.rows - 1, c2: sheet.cols - 1 })
+  }
 
   const onKeyDown = e => {
     if (editing) {
@@ -511,13 +710,43 @@ export default function SheetEditor({
 
     const { r, c } = sel
     const shift = e.shiftKey
-    const move = (dr, dc) => {
+    const mod = e.ctrlKey || e.metaKey
+    const page = Math.max(1, Math.floor(viewportH / ROW_H) - 1)
+
+    const go = (nr, nc) => {
       e.preventDefault()
       selectCell(
-        Math.max(0, Math.min(sheet.rows - 1, (shift ? sel.r2 : r) + dr)),
-        Math.max(0, Math.min(sheet.cols - 1, (shift ? sel.c2 : c) + dc)),
+        Math.max(0, Math.min(sheet.rows - 1, nr)),
+        Math.max(0, Math.min(sheet.cols - 1, nc)),
         shift
       )
+    }
+    const move = (dr, dc) => go((shift ? sel.r2 : r) + dr, (shift ? sel.c2 : c) + dc)
+
+    if (mod) {
+      const k = e.key.toLowerCase()
+      if (k === 'z') { e.preventDefault(); return shift ? redo() : undo() }
+      if (k === 'y') { e.preventDefault(); return redo() }
+      if (k === 'c') { e.preventDefault(); return copySelection() }
+      if (k === 'x') { e.preventDefault(); return cutSelection() }
+      if (k === 'b') { e.preventDefault(); return toggleStyle('bold') }
+      if (k === 'i') { e.preventDefault(); return toggleStyle('italic') }
+      if (k === 'u') { e.preventDefault(); return toggleStyle('underline') }
+      if (k === 'a') { e.preventDefault(); return selectAll() }
+      if (k === 'home') { e.preventDefault(); return selectCell(0, 0) }
+      if (k === 'end')  { e.preventDefault(); return selectCell(sheet.rows - 1, sheet.cols - 1) }
+      if (k === ' ')  { e.preventDefault(); setExtraSel([]); return setSel({ r: 0, c, r2: sheet.rows - 1, c2: c }) }
+      if (k === 'arrowup')    { const t = dataEdge(shift ? sel.r2 : r, shift ? sel.c2 : c, -1, 0); return go(t.r, t.c) }
+      if (k === 'arrowdown')  { const t = dataEdge(shift ? sel.r2 : r, shift ? sel.c2 : c, 1, 0);  return go(t.r, t.c) }
+      if (k === 'arrowleft')  { const t = dataEdge(shift ? sel.r2 : r, shift ? sel.c2 : c, 0, -1); return go(t.r, t.c) }
+      if (k === 'arrowright') { const t = dataEdge(shift ? sel.r2 : r, shift ? sel.c2 : c, 0, 1);  return go(t.r, t.c) }
+      return
+    }
+
+    if (shift && e.key === ' ') {
+      e.preventDefault()
+      setExtraSel([])
+      return setSel({ r, c: 0, r2: r, c2: sheet.cols - 1 })
     }
 
     switch (e.key) {
@@ -525,29 +754,26 @@ export default function SheetEditor({
       case 'ArrowDown':  return move(1, 0)
       case 'ArrowLeft':  return move(0, -1)
       case 'ArrowRight': return move(0, 1)
-      case 'Tab':        e.preventDefault(); return selectCell(r, Math.min(sheet.cols - 1, c + 1))
+      case 'PageUp':     return move(-page, 0)
+      case 'PageDown':   return move(page, 0)
+      case 'Tab':        e.preventDefault(); return selectCell(r, Math.max(0, Math.min(sheet.cols - 1, c + (shift ? -1 : 1))))
       case 'Enter':      e.preventDefault(); return beginEdit(r, c)
       case 'F2':         e.preventDefault(); return beginEdit(r, c)
+      case 'Escape':     e.preventDefault(); return setExtraSel([])
       case 'Home':       e.preventDefault(); return selectCell(r, 0)
+      case 'End':        e.preventDefault(); return selectCell(r, sheet.cols - 1)
       case 'Delete':
       case 'Backspace': {
         e.preventDefault()
         const updates = []
-        for (let rr = bounds.r1; rr <= bounds.r2; rr++)
-          for (let cc = bounds.c1; cc <= bounds.c2; cc++)
-            updates.push({ r: rr, c: cc, v: '' })
+        eachSelected((rr, cc) => updates.push({ r: rr, c: cc, v: '' }))
         return patchCells(updates)
       }
       default: break
     }
 
-    if (e.ctrlKey || e.metaKey) {
-      if (e.key === 'c') { e.preventDefault(); return copySelection() }
-      if (e.key === 'b') { e.preventDefault(); return toggleStyle('bold') }
-      if (e.key === 'i') { e.preventDefault(); return toggleStyle('italic') }
-      if (e.key === 'u') { e.preventDefault(); return toggleStyle('underline') }
-      return
-    }
+    // Alt + W: bật/tắt xuống dòng, giống dải lệnh của Excel nhưng gõ nhanh hơn
+    if (e.altKey && e.key.toLowerCase() === 'w') { e.preventDefault(); return toggleWrap() }
 
     // Gõ ký tự thường → vào thẳng chế độ sửa, thay nội dung cũ
     if (e.key.length === 1 && !e.altKey) {
@@ -555,6 +781,7 @@ export default function SheetEditor({
       beginEdit(r, c, e.key)
     }
   }
+
 
   // ── Sao chép / dán ───────────────────────────────────────────
 
@@ -594,12 +821,10 @@ export default function SheetEditor({
 
   // ── Định dạng ──────────────────────────────────────────────
 
-  const applyStyle = patch => {
+  const applyStyle = (patch, extra) => {
     const updates = []
-    for (let r = bounds.r1; r <= bounds.r2; r++)
-      for (let c = bounds.c1; c <= bounds.c2; c++)
-        updates.push({ r, c, s: patch })
-    patchCells(updates)
+    eachSelected((r, c) => updates.push({ r, c, s: patch }))
+    patchCells(updates, extra)
   }
 
   const toggleStyle = key => {
@@ -607,13 +832,37 @@ export default function SheetEditor({
     applyStyle({ [key]: current ? undefined : true })
   }
 
+  /**
+   * Bật xuống dòng rồi phải nới luôn chiều cao dòng. Chữ đã ngắt dòng sẵn,
+   * nhưng dòng vẫn cao 24px nên phần sau bị cắt — nhìn y như wrap không chạy.
+   */
+  const toggleWrap = () => {
+    const on = !styleAt(sel.r, sel.c)?.wrap
+    const updates = []
+    const touched = new Set()
+    eachSelected((r, c) => {
+      updates.push({ r, c, s: { wrap: on || undefined } })
+      touched.add(r)
+    })
+    patchCells(updates, {}, next => autoFitRows(next, [...touched]))
+  }
+
   const clearStyle = () => {
     const updates = []
-    for (let r = bounds.r1; r <= bounds.r2; r++)
-      for (let c = bounds.c1; c <= bounds.c2; c++)
-        updates.push({ r, c, s: null })
+    eachSelected((r, c) => updates.push({ r, c, s: null }))
     patchCells(updates)
   }
+
+  const openAlign = () => { clearTimeout(alignTimer.current); setShowAlign(true) }
+  const closeAlign = () => {
+    clearTimeout(alignTimer.current)
+    // Trễ một nhịp để con trỏ kịp đi qua khe hở giữa nút và bảng chọn
+    alignTimer.current = setTimeout(() => setShowAlign(false), 180)
+  }
+
+  const curSize = styleAt(sel.r, sel.c)?.fontSize || 14
+
+  const bumpSize = d => applyStyle({ fontSize: Math.max(6, Math.min(96, curSize + d)) })
 
   // ── Kéo giãn cột ────────────────────────────────────────────
 
@@ -621,6 +870,8 @@ export default function SheetEditor({
     e.preventDefault()
     e.stopPropagation()
     resizeRef.current = { c, startX: e.clientX, startW: widthOf(c) }
+    histRef.current.past.push(sheetRef.current)
+    histRef.current.future = []
 
     const onMove = ev => {
       const { c: col, startX, startW } = resizeRef.current
@@ -636,24 +887,138 @@ export default function SheetEditor({
     window.addEventListener('mouseup', onUp)
   }
 
+  // ── Kéo điền (fill handle) ─────────────────────────────────
+
+  const startFill = e => {
+    if (readOnly) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (editing) commitEdit(null)
+    fillRef.current = { ...bounds }
+    fillToRef.current = { r: bounds.r2, c: bounds.c2 }
+    setFillTo({ r: bounds.r2, c: bounds.c2 })
+  }
+
+  const fillArea = useMemo(
+    () => (fillTo && fillRef.current ? fillTargetRange(fillRef.current, fillTo) : null),
+    [fillTo]
+  )
+
+  const applyFill = () => {
+    const base = fillRef.current
+    const to = fillToRef.current
+    fillRef.current = null
+    fillToRef.current = null
+    setFillTo(null)
+    if (!base || !to || readOnly) return
+    const area = fillTargetRange(base, to)
+    if (!area) return
+
+    const down = area.dir === 'down'
+    const right = area.dir === 'right'
+    const vertical = down || area.dir === 'up'
+    const updates = []
+
+    if (vertical) {
+      for (let c = base.c1; c <= base.c2; c++) {
+        const src = []
+        for (let r = base.r1; r <= base.r2; r++) src.push({ r, v: rawAt(r, c), s: styleAt(r, c) })
+        const seq = down ? src : [...src].reverse()
+        const raws = seq.map(x => x.v)
+        const targets = []
+        if (down) for (let r = area.r1; r <= area.r2; r++) targets.push(r)
+        else for (let r = area.r2; r >= area.r1; r--) targets.push(r)
+
+        targets.forEach((r, i) => {
+          const from = seq[i % seq.length]
+          const v = seriesValue(raws, i)
+          updates.push({
+            r, c,
+            v: String(v).startsWith('=') ? shiftFormula(v, r - from.r, 0) : v,
+            s: from.s ? { ...from.s } : null,
+          })
+        })
+      }
+    } else {
+      for (let r = base.r1; r <= base.r2; r++) {
+        const src = []
+        for (let c = base.c1; c <= base.c2; c++) src.push({ c, v: rawAt(r, c), s: styleAt(r, c) })
+        const seq = right ? src : [...src].reverse()
+        const raws = seq.map(x => x.v)
+        const targets = []
+        if (right) for (let c = area.c1; c <= area.c2; c++) targets.push(c)
+        else for (let c = area.c2; c >= area.c1; c--) targets.push(c)
+
+        targets.forEach((c, i) => {
+          const from = seq[i % seq.length]
+          const v = seriesValue(raws, i)
+          updates.push({
+            r, c,
+            v: String(v).startsWith('=') ? shiftFormula(v, 0, c - from.c) : v,
+            s: from.s ? { ...from.s } : null,
+          })
+        })
+      }
+    }
+
+    patchCells(updates)
+    setSel({
+      r: Math.min(base.r1, area.r1), c: Math.min(base.c1, area.c1),
+      r2: Math.max(base.r2, area.r2), c2: Math.max(base.c2, area.c2),
+    })
+  }
+  applyFillRef.current = applyFill
+
   // ── Kéo chọn vùng ──────────────────────────────────────────
 
   const onCellMouseDown = (e, r, c) => {
     if (e.button !== 0) return
 
-    // Đang gõ công thức và đang chờ tham chiếu → chèn địa chỉ, KHÔNG chốt ô
-    if (editing && awaitingRef(editing.draft)) {
-      insertRefFromGrid(e, r, c)
-      return
+    // Đang gõ công thức: bấm lên lưới là thao tác CHỈ Ô, không phải rời đi.
+    //   · Shift + bấm  → nới tham chiếu vừa chèn thành vùng A1:B9
+    //   · đang chờ đối số (sau dấu ( , hay toán tử) → chèn địa chỉ mới
+    //   · con trỏ đứng ngay sau một tham chiếu → thay nó bằng ô vừa bấm
+    // Giữ pointRef trong lúc kéo để rê chuột còn nới tiếp được; mouseup mới xoá.
+    if (editing && String(editing.draft).startsWith('=')) {
+      if (e.shiftKey && lastPointRef.current) {
+        e.preventDefault()
+        pointRef.current = lastPointRef.current
+        extendRefFromGrid(r, c)
+        return
+      }
+      if (awaitingRef(editing.draft)) {
+        insertRefFromGrid(e, r, c)
+        return
+      }
+      const prev = refBeforeCaret(String(editing.draft), caretOf())
+      if (prev) {
+        e.preventDefault()
+        replaceRefFromGrid(prev, r, c)
+        return
+      }
     }
 
     if (editing) commitEdit(null)
     pointRef.current = null
     dragRef.current = true
+
+    // Ctrl / Cmd + bấm → giữ lại vùng đang chọn rồi mở một vùng mới, chọn
+    // được nhiều mảng rời nhau. Shift + bấm → nới vùng hiện tại tới ô này.
+    if (e.ctrlKey || e.metaKey) {
+      setExtraSel(prev => [...prev, bounds])
+      setSel({ r, c, r2: r, c2: c })
+      return
+    }
+    if (e.shiftKey) {
+      setSel(prev => ({ ...prev, r2: r, c2: c }))
+      return
+    }
+    setExtraSel([])
     setSel({ r, c, r2: r, c2: c })
   }
 
   const onCellMouseEnter = (r, c) => {
+    if (fillRef.current) { fillToRef.current = { r, c }; setFillTo({ r, c }); return }
     if (pointRef.current) { extendRefFromGrid(r, c); return }
     if (!dragRef.current) return
     setSel(prev => ({ ...prev, r2: r, c2: c }))
@@ -662,6 +1027,9 @@ export default function SheetEditor({
   useEffect(() => {
     const stop = () => {
       dragRef.current = false
+      // applyFill qua ref: listener này gắn một lần, đóng gói trực tiếp sẽ
+      // giữ mãi bản `sheet` của lần vẽ đầu tiên.
+      if (fillRef.current) applyFillRef.current?.()
       // Kết thúc kéo chỉ ô nhưng GIỮ chế độ nhập: người dùng còn phải gõ tiếp
       // dấu `)` hoặc dấu phẩy cho đối số sau
       if (pointRef.current) {
@@ -696,6 +1064,9 @@ export default function SheetEditor({
 
   const cellNode = (r, c, w, h, merged) => {
     const isActive = sel.r === r && sel.c === c
+    const inFill = fillArea
+      && r >= fillArea.r1 && r <= fillArea.r2 && c >= fillArea.c1 && c <= fillArea.c2
+    const handleHere = !readOnly && !editing && !multi && r === bounds.r2 && c === bounds.c2
     const isEditing = editing?.r === r && editing?.c === c
     const st = styleAt(r, c) || {}
     const value = engine.value(r, c)
@@ -703,29 +1074,42 @@ export default function SheetEditor({
     const err = isError(value)
     const frozen = c < frozenCols
 
-    const edges = []
-    if (st.border?.t) edges.push('inset 0 1px 0 0 #6b7280')
-    if (st.border?.b) edges.push('inset 0 -1px 0 0 #6b7280')
-    if (st.border?.l) edges.push('inset 1px 0 0 0 #6b7280')
-    if (st.border?.r) edges.push('inset -1px 0 0 0 #6b7280')
+    // Viền người dùng đặt vẽ ĐÈ LÊN đường lưới của cạnh đó, không vẽ thêm một
+    // vạch nữa nằm thụt vào trong — trước đây dùng box-shadow inset nên cạnh
+    // nào có viền cũng thành hai vạch sát nhau, nhìn như kẻ đúp.
+    const GRID = '1px solid #e5e7eb'
+    const INK = '1px solid #374151'
 
     return (
       <div key={c}
         onMouseDown={e => onCellMouseDown(e, r, c)}
         onMouseEnter={() => onCellMouseEnter(r, c)}
         onDoubleClick={() => beginEdit(r, c)}
-        className={`relative shrink-0 border-r border-b border-gray-200 overflow-hidden
+        className={`relative shrink-0 overflow-hidden
           ${inSelection(r, c) && !isActive ? 'bg-blue-50/70' : ''}
           ${isActive ? 'ring-2 ring-blue-500 ring-inset z-10' : ''}`}
         style={{
           width: w,
           height: h,
           background: isActive ? '#fff' : (st.bg || (frozen || merged ? '#fff' : undefined)),
-          boxShadow: !isActive && edges.length ? edges.join(', ') : undefined,
+          borderRight: st.border?.r ? INK : GRID,
+          borderBottom: st.border?.b ? INK : GRID,
+          borderTop: st.border?.t ? INK : undefined,
+          borderLeft: st.border?.l ? INK : undefined,
+          outline: inFill ? '1px dashed #2563eb' : undefined,
+          outlineOffset: inFill ? '-1px' : undefined,
           position: frozen ? 'sticky' : undefined,
           left: frozen ? ROW_LABEL_W + colOffsets[c] : undefined,
           zIndex: frozen ? 12 : (merged ? 5 : undefined),
         }}>
+
+        {handleHere && (
+          <span
+            onMouseDown={startFill}
+            title="Kéo để điền tiếp dãy"
+            className="absolute right-0 bottom-0 w-[8px] h-[8px] bg-blue-600 border border-white
+              cursor-crosshair z-30" />
+        )}
 
         {isEditing ? (
           <input
@@ -750,11 +1134,15 @@ export default function SheetEditor({
         ) : (
           <div
             className={`w-full h-full px-1.5 flex text-sm
-              ${st.wrap
-                ? 'items-start py-1 whitespace-pre-wrap break-words'
-                : 'items-center whitespace-nowrap'}
+              ${st.wrap ? 'py-1' : ''}
               ${err ? 'text-red-600 font-semibold' : ''}`}
             style={{
+              alignItems:
+                st.valign === 'top' ? 'flex-start'
+                : st.valign === 'bottom' ? 'flex-end'
+                : st.valign === 'center' ? 'center'
+                : st.wrap ? 'flex-start' : 'center',
+              fontFamily: st.font,
               fontWeight: st.bold ? 700 : undefined,
               fontStyle: st.italic ? 'italic' : undefined,
               textDecoration: st.underline ? 'underline' : undefined,
@@ -766,7 +1154,15 @@ export default function SheetEditor({
                 : st.align === 'right' ? 'flex-end'
                 : typeof value === 'number' ? 'flex-end' : 'flex-start',
             }}>
-            {text}
+            {/* Chữ phải nằm trong một thẻ riêng. Để trần trong thẻ flex, nó
+                thành "flex item ẩn danh" với min-width:auto — không co xuống
+                dưới bề rộng nội dung, nên chuỗi dài liền mạch không bao giờ
+                ngắt dòng dù đã bật pre-wrap, chỉ tràn ra rồi bị cắt. */}
+            <span style={st.wrap
+              ? { width: '100%', minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+              : { whiteSpace: 'nowrap' }}>
+              {text}
+            </span>
           </div>
         )}
       </div>
@@ -805,7 +1201,11 @@ export default function SheetEditor({
 
       {/* Số dòng — dính trái khi cuộn ngang */}
       <div
-        onClick={() => setSel({ r, c: 0, r2: r, c2: sheet.cols - 1 })}
+        onClick={e => {
+          if (e.ctrlKey || e.metaKey) setExtraSel(prev => [...prev, bounds])
+          else setExtraSel([])
+          setSel({ r, c: 0, r2: r, c2: sheet.cols - 1 })
+        }}
         className={`sticky left-0 z-10 shrink-0 flex items-center justify-center text-xs
           border-r border-b border-gray-300 cursor-pointer tabular-nums
           ${r >= bounds.r1 && r <= bounds.r2 ? 'bg-blue-100 text-blue-700 font-semibold' : 'bg-gray-100 text-gray-400'}`}
@@ -820,20 +1220,113 @@ export default function SheetEditor({
   // ── Render ────────────────────────────────────────────────
 
   return (
-    <div className={`flex flex-col min-h-0 bg-white ${className}`}>
+    <div ref={rootRef} className={`flex flex-col min-h-0 bg-white ${className}`}>
 
       {/* Thanh định dạng */}
       {!readOnly && (
         <div className="shrink-0 flex items-center gap-1 px-2 py-1.5 border-b border-gray-200 overflow-x-auto">
+          <FmtBtn onClick={undo} disabled={histRef.current.past.length === 0}
+            title="Hoàn tác (Ctrl+Z)">↶</FmtBtn>
+          <FmtBtn onClick={redo} disabled={histRef.current.future.length === 0}
+            title="Làm lại (Ctrl+Y)">↷</FmtBtn>
+
+          <Divider />
+
           <FmtBtn active={activeStyle.bold}      onClick={() => toggleStyle('bold')}      title="Đậm (Ctrl+B)"><b>B</b></FmtBtn>
           <FmtBtn active={activeStyle.italic}    onClick={() => toggleStyle('italic')}    title="Nghiêng (Ctrl+I)"><i>I</i></FmtBtn>
           <FmtBtn active={activeStyle.underline} onClick={() => toggleStyle('underline')} title="Gạch chân (Ctrl+U)"><u>U</u></FmtBtn>
 
           <Divider />
 
-          <FmtBtn active={activeStyle.align === 'left'}   onClick={() => applyStyle({ align: 'left' })}   title="Căn trái">⬅</FmtBtn>
-          <FmtBtn active={activeStyle.align === 'center'} onClick={() => applyStyle({ align: 'center' })} title="Căn giữa">↔</FmtBtn>
-          <FmtBtn active={activeStyle.align === 'right'}  onClick={() => applyStyle({ align: 'right' })}  title="Căn phải">➡</FmtBtn>
+          <div ref={fontRef}>
+            <button onClick={() => setShowFont(v => !v)} title="Phông chữ"
+              className="h-8 px-2 shrink-0 rounded-lg text-xs font-semibold text-gray-600
+                hover:bg-gray-100 max-w-[120px] truncate">
+              {activeStyle.font || 'Phông chữ'}
+            </button>
+            <Popover open={showFont} anchorRef={fontRef} onClose={() => setShowFont(false)} width={200}>
+              <div className="p-1.5">
+                <button onClick={() => { applyStyle({ font: undefined }); setShowFont(false) }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                  Mặc định
+                </button>
+                {FONTS.map(f => (
+                  <button key={f} onClick={() => { applyStyle({ font: f }); setShowFont(false) }}
+                    style={{ fontFamily: f }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </Popover>
+          </div>
+
+          <div ref={sizeRef} className="inline-flex items-center h-8 shrink-0 rounded-lg border border-gray-200">
+            <button onClick={() => bumpSize(-1)} title="Nhỏ đi 1"
+              className="w-6 h-full text-gray-500 hover:bg-gray-100 rounded-l-lg text-sm leading-none">−</button>
+            <button onClick={() => setShowSize(v => !v)} title="Cỡ chữ"
+              className="w-8 h-full text-xs font-semibold text-gray-700 hover:bg-gray-100 tabular-nums">
+              {curSize}
+            </button>
+            <button onClick={() => bumpSize(1)} title="To thêm 1"
+              className="w-6 h-full text-gray-500 hover:bg-gray-100 rounded-r-lg text-sm leading-none">+</button>
+            <Popover open={showSize} anchorRef={sizeRef} onClose={() => setShowSize(false)} width={96}>
+              <div className="p-1.5 grid grid-cols-3 gap-1">
+                {SIZES.map(n => (
+                  <button key={n} onClick={() => { applyStyle({ fontSize: n }); setShowSize(false) }}
+                    className={`px-1 py-1.5 rounded-lg text-xs tabular-nums hover:bg-gray-100
+                      ${activeStyle.fontSize === n ? 'bg-blue-100 text-blue-700 font-semibold' : 'text-gray-700'}`}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </Popover>
+          </div>
+
+          <Divider />
+
+          <div ref={alignRef} onMouseEnter={openAlign} onMouseLeave={closeAlign}>
+            <FmtBtn active={showAlign || !!activeStyle.align || !!activeStyle.valign}
+              onClick={() => setShowAlign(v => !v)} title="Căn lề">
+              {ALIGN_ICON[activeStyle.align] || '⬌'}
+            </FmtBtn>
+            <Popover open={showAlign} anchorRef={alignRef} hover
+              onClose={() => setShowAlign(false)}
+              onMouseEnter={openAlign} onMouseLeave={closeAlign} width={168}>
+              <div className="p-2 space-y-2">
+                <div>
+                  <p className="text-[11px] font-semibold text-gray-400 mb-1">Ngang</p>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[['left', '⬅', 'Căn trái'], ['center', '↔', 'Căn giữa'], ['right', '➡', 'Căn phải']].map(([v, icon, label]) => (
+                      <button key={v} title={label} onClick={() => applyStyle({ align: v })}
+                        className={`h-8 rounded-lg text-sm hover:bg-gray-100
+                          ${activeStyle.align === v ? 'bg-blue-100 text-blue-700' : 'text-gray-600'}`}>
+                        {icon}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-gray-400 mb-1">Dọc</p>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[['top', '⤒', 'Căn trên'], ['center', '⇵', 'Căn giữa'], ['bottom', '⤓', 'Căn dưới']].map(([v, icon, label]) => (
+                      <button key={v} title={label} onClick={() => applyStyle({ valign: v })}
+                        className={`h-8 rounded-lg text-sm hover:bg-gray-100
+                          ${activeStyle.valign === v ? 'bg-blue-100 text-blue-700' : 'text-gray-600'}`}>
+                        {icon}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button onClick={() => { applyStyle({ align: undefined, valign: undefined }) }}
+                  className="w-full text-left px-2 py-1.5 rounded-lg text-xs text-gray-500 hover:bg-gray-100">
+                  Bỏ căn lề
+                </button>
+              </div>
+            </Popover>
+          </div>
+
+          <FmtBtn active={!!activeStyle.wrap} onClick={toggleWrap} title="Xuống dòng trong ô (Alt+W)">↵</FmtBtn>
 
           <Divider />
 
@@ -843,12 +1336,10 @@ export default function SheetEditor({
 
           <Divider />
 
-          <div className="relative">
+          <div ref={colorsRef}>
             <FmtBtn active={showColors} onClick={() => setShowColors(v => !v)} title="Màu">🎨</FmtBtn>
-            {showColors && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setShowColors(false)} />
-                <div className="absolute z-40 top-9 left-0 w-52 bg-white rounded-xl shadow-xl border border-gray-200 p-3 space-y-3">
+            <Popover open={showColors} anchorRef={colorsRef} onClose={() => setShowColors(false)} width={208}>
+                <div className="p-3 space-y-3">
                   <div>
                     <p className="text-[11px] font-semibold text-gray-500 mb-1.5">Màu nền</p>
                     <div className="grid grid-cols-5 gap-1.5">
@@ -872,17 +1363,13 @@ export default function SheetEditor({
                     </div>
                   </div>
                 </div>
-              </>
-            )}
+            </Popover>
           </div>
 
-          <div className="relative">
+          <div ref={bordersRef}>
             <FmtBtn active={showBorders} onClick={() => setShowBorders(v => !v)} title="Viền ô">▦</FmtBtn>
-            {showBorders && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setShowBorders(false)} />
-                <div className="absolute z-40 top-9 left-0 w-44 bg-white rounded-xl shadow-xl
-                  border border-gray-200 p-1.5">
+            <Popover open={showBorders} anchorRef={bordersRef} onClose={() => setShowBorders(false)} width={176}>
+                <div className="p-1.5">
                   {[
                     ['all', '▦  Tất cả các cạnh'],
                     ['outer', '▢  Viền ngoài vùng chọn'],
@@ -899,24 +1386,28 @@ export default function SheetEditor({
                     </button>
                   ))}
                 </div>
-              </>
-            )}
+            </Popover>
           </div>
 
-          <FmtBtn active={mergedHere} onClick={toggleMerge}
-            title={mergedHere ? 'Bỏ gộp ô' : 'Gộp các ô đang chọn'}>⬛</FmtBtn>
+          <button onClick={toggleMerge}
+            disabled={multi || (!mergedHere && selectedCount < 2)}
+            title={mergedHere
+              ? 'Bỏ gộp ô'
+              : 'Gộp vùng đang chọn — chỉ gộp được một dải ô liền nhau'}
+            className={`h-8 px-2.5 shrink-0 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors
+              disabled:opacity-40 disabled:cursor-not-allowed
+              ${mergedHere ? 'bg-blue-100 text-blue-700' : 'text-gray-500 hover:bg-gray-100'}`}>
+            {mergedHere ? '⬓ Bỏ gộp' : '⬓ Gộp ô'}
+          </button>
 
           <FmtBtn onClick={clearStyle} title="Xoá định dạng">⌫</FmtBtn>
 
           <Divider />
 
-          <div className="relative">
+          <div ref={fxRef}>
             <FmtBtn active={showFx} onClick={() => setShowFx(v => !v)} title="Hàm dựng sẵn">Σ</FmtBtn>
-            {showFx && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setShowFx(false)} />
-                <div className="absolute z-40 top-9 left-0 w-56 bg-white rounded-xl shadow-xl
-                  border border-gray-200 p-1.5">
+            <Popover open={showFx} anchorRef={fxRef} onClose={() => setShowFx(false)} width={224}>
+                <div className="p-1.5">
                   <p className="px-2.5 pt-1 pb-1.5 text-[11px] text-gray-400">
                     Chọn vùng số rồi bấm — công thức đặt ngay dưới (hoặc bên phải).
                   </p>
@@ -946,18 +1437,14 @@ export default function SheetEditor({
                     Dò theo dòng  ·  HLOOKUP
                   </button>
                 </div>
-              </>
-            )}
+            </Popover>
           </div>
 
-          <div className="relative">
+          <div ref={freezeRef}>
             <FmtBtn active={freeze.rows > 0 || freeze.cols > 0}
               onClick={() => setShowFreeze(v => !v)} title="Cố định dòng / cột">🧊</FmtBtn>
-            {showFreeze && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setShowFreeze(false)} />
-                <div className="absolute z-40 top-9 left-0 w-56 bg-white rounded-xl shadow-xl
-                  border border-gray-200 p-1.5">
+            <Popover open={showFreeze} anchorRef={freezeRef} onClose={() => setShowFreeze(false)} width={224}>
+                <div className="p-1.5">
                   <button onClick={() => setFreeze(bounds.r1, bounds.c1)}
                     className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-gray-700 hover:bg-gray-100">
                     Cố định tới ô {addressOf(bounds.r1, bounds.c1)}
@@ -978,8 +1465,7 @@ export default function SheetEditor({
                     Chỉ áp dụng khi xem ở đây, file .xlsx xuất ra không mang theo.
                   </p>
                 </div>
-              </>
-            )}
+            </Popover>
           </div>
 
           <button onClick={runAutoFit} title="Co giãn cột và dòng vừa đúng nội dung"
@@ -990,12 +1476,12 @@ export default function SheetEditor({
           <Divider />
 
           <button
-            onClick={() => onChange({ ...sheet, rows: sheet.rows + 20 })}
+            onClick={() => commit({ ...sheet, rows: sheet.rows + 20 })}
             className="h-8 px-2.5 rounded-lg text-xs font-semibold text-gray-500 hover:bg-gray-100 whitespace-nowrap">
             + Dòng
           </button>
           <button
-            onClick={() => onChange({ ...sheet, cols: sheet.cols + 5 })}
+            onClick={() => commit({ ...sheet, cols: sheet.cols + 5 })}
             className="h-8 px-2.5 rounded-lg text-xs font-semibold text-gray-500 hover:bg-gray-100 whitespace-nowrap">
             + Cột
           </button>
@@ -1042,7 +1528,11 @@ export default function SheetEditor({
               style={{ width: ROW_LABEL_W }} />
             {Array.from({ length: sheet.cols }).map((_, c) => (
               <div key={c}
-                onClick={() => setSel({ r: 0, c, r2: sheet.rows - 1, c2: c })}
+                onClick={e => {
+                  if (e.ctrlKey || e.metaKey) setExtraSel(prev => [...prev, bounds])
+                  else setExtraSel([])
+                  setSel({ r: 0, c, r2: sheet.rows - 1, c2: c })
+                }}
                 className={`relative shrink-0 flex items-center justify-center text-xs font-semibold
                   border-r border-gray-300 cursor-pointer
                   ${c < frozenCols ? 'bg-gray-100' : ''}
@@ -1081,6 +1571,7 @@ export default function SheetEditor({
         bg-gray-50 text-xs text-gray-500 tabular-nums overflow-x-auto">
         <span className="shrink-0">
           {selectedCount > 1 ? `${selectedCount} ô đã chọn` : addressOf(sel.r, sel.c)}
+          {multi ? ` · ${ranges.length} vùng` : ''}
         </span>
         {isFormula && (
           <span className="shrink-0 text-blue-600 font-medium">
@@ -1100,12 +1591,151 @@ export default function SheetEditor({
   )
 }
 
+/**
+ * Vùng SẼ ĐƯỢC ĐIỀN khi kéo tay nắm từ vùng nguồn `base` tới ô `to`.
+ * Ưu tiên chiều dọc: kéo xiên thì coi như kéo dọc, giống Excel.
+ */
+function fillTargetRange(base, to) {
+  if (to.r > base.r2) return { r1: base.r2 + 1, r2: to.r, c1: base.c1, c2: base.c2, dir: 'down' }
+  if (to.r < base.r1) return { r1: to.r, r2: base.r1 - 1, c1: base.c1, c2: base.c2, dir: 'up' }
+  if (to.c > base.c2) return { r1: base.r1, r2: base.r2, c1: base.c2 + 1, c2: to.c, dir: 'right' }
+  if (to.c < base.c1) return { r1: base.r1, r2: base.r2, c1: to.c, c2: base.c1 - 1, dir: 'left' }
+  return null
+}
+
+// Cùng luật với phần nhập ô: "007" hay "0901234567" là mã số, không phải số.
+function toNumber(v) {
+  const t = String(v ?? '').trim()
+  if (!/^-?\d+(\.\d+)?$/.test(t)) return null
+  if (/^-?0\d/.test(t)) return null
+  const n = Number(t)
+  return Number.isFinite(n) ? n : null
+}
+
+const tidy = n => String(Math.round(n * 1e10) / 1e10)
+
+/**
+ * Giá trị thứ `i` (0 = ô mới đầu tiên) nối tiếp dãy nguồn `raws`, đã xếp theo
+ * đúng chiều kéo. Ba luật, thử lần lượt:
+ *   1. toàn số       → cộng đều theo bước trung bình (1 ô: lặp lại chính nó)
+ *   2. chữ + số đuôi → tăng phần số, giữ nguyên phần chữ và số 0 đứng đầu
+ *   3. còn lại       → chép xoay vòng
+ */
+function seriesValue(raws, i) {
+  const n = raws.length
+  if (raws.some(v => String(v).startsWith('='))) return raws[i % n]
+
+  const nums = raws.map(toNumber)
+  if (nums.every(v => v !== null)) {
+    const step = n > 1 ? (nums[n - 1] - nums[0]) / (n - 1) : 0
+    return tidy(nums[n - 1] + step * (i + 1))
+  }
+
+  const parts = raws.map(v => /^(.*?)(\d+)(\D*)$/.exec(String(v)))
+  const same = parts.every(x => x) && parts.every(x => x[1] === parts[0][1] && x[3] === parts[0][3])
+  if (same) {
+    const ns = parts.map(x => parseInt(x[2], 10))
+    const step = n > 1 ? Math.round((ns[n - 1] - ns[0]) / (n - 1)) : 1
+    const next = ns[n - 1] + step * (i + 1)
+    if (next < 0) return raws[i % n]
+    const last = parts[n - 1][2]
+    const digits = String(next)
+    const padded = last.startsWith('0') && digits.length < last.length
+      ? digits.padStart(last.length, '0')
+      : digits
+    return parts[0][1] + padded + parts[0][3]
+  }
+
+  return raws[i % n]
+}
+
+/**
+ * Dời tham chiếu tương đối trong công thức đi `dr` dòng, `dc` cột. Có `$` thì
+ * giữ nguyên. Bỏ qua phần nằm trong dấu nháy kép để chuỗi "A1" không bị đổi.
+ */
+function shiftFormula(src, dr, dc) {
+  const s = String(src)
+  let out = ''
+  let i = 0
+  while (i < s.length) {
+    const ch = s[i]
+    if (ch === '"') {
+      const end = s.indexOf('"', i + 1)
+      const stop = end < 0 ? s.length : end + 1
+      out += s.slice(i, stop)
+      i = stop
+      continue
+    }
+    const prev = i > 0 ? s[i - 1] : ''
+    const m = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)/.exec(s.slice(i))
+    if (m && !/[A-Za-z0-9_$.]/.test(prev)) {
+      const col = m[1] ? letterToCol(m[2]) : letterToCol(m[2]) + dc
+      const row = m[3] ? parseInt(m[4], 10) - 1 : parseInt(m[4], 10) - 1 + dr
+      out += (col < 0 || row < 0) ? '#REF!' : `${m[1]}${colToLetter(col)}${m[3]}${row + 1}`
+      i += m[0].length
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
 /* ── Thành phần nhỏ ──────────────────────────────────────────── */
 
-function FmtBtn({ active, onClick, title, children }) {
+function Popover({ open, anchorRef, onClose, width = 224, hover = false, onMouseEnter, onMouseLeave, children }) {
+  const [pos, setPos] = useState(null)
+
+  useEffect(() => {
+    if (!open) return
+    const place = () => {
+      const el = anchorRef.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8))
+      const top = Math.min(r.bottom + (hover ? 2 : 6), window.innerHeight - 40)
+      setPos({ top, left })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open, anchorRef, width, hover])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+
+  if (!open || !pos) return null
+
+  return createPortal(
+    <>
+      {/* Menu mở bằng hover thì không chặn nền: lớp phủ sẽ nuốt mất sự kiện
+          rời chuột, menu không bao giờ tự đóng được. */}
+      {!hover && <div className="fixed inset-0 z-[1190]" onClick={onClose} />}
+      <div className="fixed z-[1200] bg-white rounded-xl shadow-xl border border-gray-200
+        max-h-[70vh] overflow-auto"
+        style={{ top: pos.top, left: pos.left, width }}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}>
+        {children}
+      </div>
+    </>,
+    document.body,
+  )
+}
+
+function FmtBtn({ active, onClick, title, disabled, children }) {
   return (
-    <button onClick={onClick} title={title}
+    <button onClick={onClick} title={title} disabled={disabled}
       className={`w-8 h-8 shrink-0 rounded-lg text-sm flex items-center justify-center transition-colors
+        disabled:opacity-30 disabled:cursor-not-allowed
         ${active ? 'bg-blue-100 text-blue-700' : 'text-gray-500 hover:bg-gray-100'}`}>
       {children}
     </button>

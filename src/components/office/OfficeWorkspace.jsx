@@ -3,7 +3,7 @@ import SheetEditor from './SheetEditor'
 import DocEditor from './DocEditor'
 import { readWorkbook, writeWorkbook, writeCsv, emptySheet } from '../../lib/sheetIO'
 import { readDocx, writeDocx, exportPdfViaPrint } from '../../lib/docxIO'
-import { saveBlobAs, uploadFile, listFiles, fetchFileBuffer, fileUrl } from '../../services/filesApi'
+import { saveBlobAs, uploadFile, saveFileContent, listFiles, fetchFileBuffer, fileUrl } from '../../services/filesApi'
 import { SkeletonSheet, SkeletonDoc } from '../common/Skeleton'
 import { extOf, fmtSize } from '../files/fileKind'
 import Modal from '../common/Modal'
@@ -19,6 +19,18 @@ import Modal from '../common/Modal'
  * Toàn bộ việc đọc/ghi chạy ở CLIENT — file không rời khỏi máy trừ khi người
  * dùng chủ động bấm lưu.
  */
+
+const AUTOSAVE_MS = 3000
+
+const pad2 = n => String(n).padStart(2, '0')
+
+/** "Trang tính 234512 02122026" — giờ phút giây rồi ngày tháng năm */
+function stampName(prefix) {
+  const d = new Date()
+  const hms = `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`
+  const dmy = `${pad2(d.getDate())}${pad2(d.getMonth() + 1)}${d.getFullYear()}`
+  return `${prefix} ${hms} ${dmy}`
+}
 
 const ACCEPT = '.xlsx,.xls,.xlsm,.csv,.tsv,.docx'
 const ACCEPT_EXTS = ['xlsx', 'xls', 'xlsm', 'csv', 'tsv', 'docx']
@@ -66,6 +78,13 @@ export default function OfficeWorkspace({ onNotify }) {
 
   const inputRef = useRef(null)
 
+  // ── Tự lưu ───────────────────────────────────────────────────────
+  // auto = { id, name, rev, busy } — `id` là tệp trong kho đã tạo ở lần lưu
+  // đầu, các lần sau ghi đè chính nó chứ không đẻ thêm tệp mới.
+  const autoRef = useRef({ id: null, name: null, rev: 0, busy: false })
+  const docRef = useRef(null)
+  const [autoAt, setAutoAt] = useState(null)
+
   // ── Mở tệp ──────────────────────────────────────────────────────
 
   const openFile = useCallback(async file => {
@@ -110,12 +129,12 @@ export default function OfficeWorkspace({ onNotify }) {
     if (mode === 'sheet') {
       setDoc({
         mode: 'sheet', fileName: 'Bảng tính mới.xlsx', ext: 'xlsx', size: 0,
-        sheets: [emptySheet()], tab: 0, dirty: false,
+        sheets: [emptySheet()], tab: 0, dirty: false, fresh: true,
       })
     } else {
       setDoc({
         mode: 'doc', fileName: 'Tài liệu mới.docx', ext: 'docx', size: 0,
-        html: '<h1>Tiêu đề</h1><p>Bắt đầu nhập nội dung...</p>', dirty: false,
+        html: '<h1>Tiêu đề</h1><p>Bắt đầu nhập nội dung...</p>', dirty: false, fresh: true,
       })
     }
   }
@@ -130,12 +149,16 @@ export default function OfficeWorkspace({ onNotify }) {
 
   const baseName = doc?.fileName.replace(/\.[^.]+$/, '') || 'tai-lieu'
 
-  const buildBlob = async format => {
-    if (format === 'xlsx') return writeWorkbook(doc.sheets)
-    if (format === 'csv')  return writeCsv(doc.sheets[doc.tab])
-    if (format === 'docx') return writeDocx(doc.html)
+  const buildBlob = async (format, d = doc) => {
+    if (format === 'xlsx') return writeWorkbook(d.sheets)
+    if (format === 'csv')  return writeCsv(d.sheets[d.tab])
+    if (format === 'docx') return writeDocx(d.html)
     return null
   }
+
+  const formatOf = d => (d.mode === 'sheet'
+    ? (d.ext === 'csv' || d.ext === 'tsv' ? 'csv' : 'xlsx')
+    : 'docx')
 
   const exportAs = async format => {
     setExport(false)
@@ -156,13 +179,14 @@ export default function OfficeWorkspace({ onNotify }) {
   const saveToLibrary = async () => {
     setSaving(true)
     try {
-      const format = doc.mode === 'sheet'
-        ? (doc.ext === 'csv' || doc.ext === 'tsv' ? 'csv' : 'xlsx')
-        : 'docx'
+      const format = formatOf(doc)
       const blob = await buildBlob(format)
       const file = new File([blob], `${baseName}.${format}`)
 
       const saved = await uploadFile(file, baseName, null, undefined)
+      // Từ đây tự lưu ghi đè chính tệp vừa tạo, khỏi đẻ thêm một bản song song
+      autoRef.current = { id: saved.id, name: baseName, rev: doc.rev || 0, busy: false }
+      setAutoAt(Date.now())
       setDoc(d => ({ ...d, dirty: false }))
       onNotify?.(`Đã lưu vào kho Tệp: ${saved.originalName}`)
     } catch (e) {
@@ -171,6 +195,67 @@ export default function OfficeWorkspace({ onNotify }) {
       setSaving(false)
     }
   }
+
+  /**
+   * Tự lưu sau khi ngừng gõ. Lần đầu tạo tệp trong kho, những lần sau ghi đè
+   * đúng tệp đó. Không có thay đổi nào kể từ lần lưu trước thì không gọi gì cả.
+   */
+  const runAutoSave = useCallback(async () => {
+    const d = docRef.current
+    const a = autoRef.current
+    if (!d || a.busy || a.rev === (d.rev || 0)) return
+
+    const rev = d.rev || 0
+    a.busy = true
+    try {
+      const format = formatOf(d)
+      const blob = await buildBlob(format, d)
+      if (!a.name) {
+        // Tệp mới chưa có tên thật thì đặt theo mốc thời gian; tệp mở từ máy
+        // giữ nguyên tên của nó cho dễ tìm lại trong kho.
+        a.name = d.fresh
+          ? stampName(d.mode === 'sheet' ? 'Trang tính' : 'Tài liệu')
+          : d.fileName.replace(/\.[^.]+$/, '')
+      }
+      const fileName = `${a.name}.${format}`
+
+      if (a.id) await saveFileContent(a.id, blob, fileName)
+      else {
+        const saved = await uploadFile(new File([blob], fileName), a.name, null, undefined)
+        a.id = saved.id
+        a.name = (saved.originalName || fileName).replace(/\.[^.]+$/, '')
+      }
+      a.rev = rev
+      setAutoAt(Date.now())
+    } catch (e) {
+      console.warn('[Office] tự lưu thất bại', e)
+    } finally {
+      a.busy = false
+    }
+  }, [])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Mỗi lần nội dung đổi lại hẹn giờ từ đầu — gõ liên tục thì chỉ lưu một lần
+  // sau khi đã ngừng hẳn 3 giây.
+  useEffect(() => {
+    docRef.current = doc
+    if (!doc || !doc.rev) return
+    if (autoRef.current.rev === doc.rev) return
+    const t = setTimeout(runAutoSave, AUTOSAVE_MS)
+    return () => clearTimeout(t)
+  }, [doc, runAutoSave])
+
+  // Đổi sang tệp khác thì tự lưu bắt đầu lại từ đầu
+  useEffect(() => {
+    // Mở từ kho Tệp thì tự lưu ghi đè đúng tệp đó ngay từ lần đầu, không tạo
+    // thêm một bản sao mang tên "(1)".
+    autoRef.current = {
+      id: doc?.assetId ?? null,
+      name: doc?.assetId ? doc.fileName.replace(/\.[^.]+$/, '') : null,
+      rev: 0,
+      busy: false,
+    }
+    setAutoAt(null)
+  }, [doc?.fileName])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Màn hình chọn tệp ───────────────────────────────────────────
 
@@ -289,14 +374,14 @@ export default function OfficeWorkspace({ onNotify }) {
                   setDoc({
                     mode: 'sheet', fileName: asset.originalName, ext, size: asset.sizeBytes || 0,
                     sheets: sheets.length ? sheets : [emptySheet()],
-                    tab: 0, dirty: false,
+                    tab: 0, dirty: false, assetId: asset.id,
                   })
                 } else {
                   const { html, warnings: w } = await readDocx(buffer)
                   setWarn(w)
                   setDoc({
                     mode: 'doc', fileName: asset.originalName, ext, size: asset.sizeBytes || 0,
-                    html, dirty: false,
+                    html, dirty: false, assetId: asset.id,
                   })
                 }
               } catch (e) {
@@ -338,6 +423,12 @@ export default function OfficeWorkspace({ onNotify }) {
           <p className="text-[11px] text-gray-400">
             {doc.size ? fmtSize(doc.size) : 'Tệp mới'}
             {doc.dirty && <span className="text-amber-600 font-semibold"> · chưa xuất</span>}
+            {autoAt && (
+              <span className="text-emerald-600 font-semibold"
+                title={`Tự lưu đè lên tệp trong kho: ${autoRef.current.name || doc.fileName}`}>
+                {' · '}đã tự lưu {new Date(autoAt).toLocaleTimeString('vi-VN')}
+              </span>
+            )}
           </p>
         </div>
 
@@ -401,6 +492,7 @@ export default function OfficeWorkspace({ onNotify }) {
                 ...d,
                 sheets: d.sheets.map((s, i) => i === d.tab ? next : s),
                 dirty: true,
+                rev: (d.rev || 0) + 1,
               }))}
               className="flex-1 min-h-0"
             />
@@ -421,6 +513,7 @@ export default function OfficeWorkspace({ onNotify }) {
                   sheets: [...d.sheets, emptySheet(`Trang ${d.sheets.length + 1}`)],
                   tab: d.sheets.length,
                   dirty: true,
+                  rev: (d.rev || 0) + 1,
                 }))}
                 title="Thêm trang tính"
                 className="w-7 h-7 shrink-0 rounded-lg text-gray-400 hover:bg-white/60 text-base">
@@ -431,7 +524,7 @@ export default function OfficeWorkspace({ onNotify }) {
         ) : (
           <DocEditor
             html={doc.html}
-            onChange={next => setDoc(d => ({ ...d, html: next, dirty: true }))}
+            onChange={next => setDoc(d => ({ ...d, html: next, dirty: true, rev: (d.rev || 0) + 1 }))}
             className="h-full"
           />
         )}

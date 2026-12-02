@@ -4,6 +4,7 @@ import Modal from '../common/Modal'
 import ZoomablePreview from './ZoomablePreview'
 import { vmbFileUrl } from '../../services/api'
 import { parseAmount, formatMoney, sumTicketFees } from '../../lib/money'
+import { airlineName } from '../../lib/airlines'
 
 const KIND_LABEL = { NEW: 'Vé mới', EXCHANGE: 'Đổi', REFUND: 'Hoàn', SERVICE: 'Dịch vụ' }
 
@@ -38,17 +39,15 @@ export default function ReconcileModal({ open, booking, onClose }) {
         style={{ height: 'calc(96dvh - 130px)', minHeight: 320 }}>
 
         {/* Trái — dữ liệu trong hệ thống */}
-        <div className="lg:w-[481px] shrink-0 min-h-0 overflow-auto rounded-xl
+        <div className="lg:w-[553px] shrink-0 min-h-0 overflow-auto rounded-xl
           border border-gray-200 bg-white p-4 space-y-4">
 
           <Section title="Booking">
             <Row label="Mã booking" value={booking.bookingCode} mono bold />
             <Row label="Loại" value={KIND_LABEL[booking.kind] || booking.kind} />
-            <Row label="Hãng bay" value={booking.airlineCode} mono />
+            <Row label="Hãng bay" value={airlineName(booking.airlineCode)} />
             <Row label="Ngày bán" value={fmtDate(booking.saleDate)} mono />
             <Row label="Khách hàng" value={customerOf(booking)} />
-            <Row label="Thanh toán"
-              value={booking.paymentStatus === 'PAID' ? 'Đã thanh toán' : 'Chưa thanh toán'} />
           </Section>
 
           <Section title="Hành trình">
@@ -135,6 +134,8 @@ export default function ReconcileModal({ open, booking, onClose }) {
                 key={current.url}
                 filePath={current.url}
                 fileName={current.name}
+                initialZoom={current.zoom || 1}
+                alignTop
                 title={current.name} />
             ) : (
               <div className="h-full flex items-center justify-center text-sm text-white/60 px-6 text-center">
@@ -196,6 +197,7 @@ function collectFiles(booking) {
       url: vmbFileUrl(p.url),
       name: p.originalName || 'Bằng chứng',
       label: `Bằng chứng ${proofNo}`,
+      zoom: 1.2,
       hint: t ? `Riêng khách ${t.passengerName || ''}`.trim() : 'Chung cả booking',
     })
   }
@@ -207,6 +209,7 @@ function collectFiles(booking) {
       url: vmbFileUrl(f.url),
       name: f.originalName || 'Mặt vé',
       label: `Mặt vé ${faceNo}`,
+      zoom: 2.5,
       hint: who,
     })
   }

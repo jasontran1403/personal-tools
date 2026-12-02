@@ -27,11 +27,11 @@ import { vmbFileUrl } from '../../services/api'
  * Đơn giản hơn nhiều so với bản cũ và tránh được vấn đề token bị đính sai
  * scope đã gây lỗi "signature does not match".
  */
-export default function ZoomablePreview({ filePath, fileName, title, onClose, onBack, embedded = false }) {
+export default function ZoomablePreview({ filePath, fileName, title, onClose, onBack, embedded = false, initialZoom = 1, alignTop = false }) {
   const isPdf = (fileName || filePath || '').toLowerCase().endsWith('.pdf')
   const src = filePath ? vmbFileUrl(filePath) : ''
 
-  const [scale, setScale] = useState(1)
+  const [scale, setScale] = useState(initialZoom)
   const [rotate, setRotate] = useState(0)
   const [pan, setPan]     = useState({ x: 0, y: 0 })
   const dragRef = useRef(null)
@@ -41,7 +41,7 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
   const zoomOut = () => setScale(s => Math.max(0.15, s / 1.2))
   const rotateCW  = () => setRotate(r => (r + 90) % 360)
   const rotateCCW = () => setRotate(r => (r + 270) % 360)
-  const reset = () => { setScale(1); setRotate(0); setPan({ x: 0, y: 0 }) }
+  const reset = () => { setScale(initialZoom); setRotate(0); setPan({ x: 0, y: 0 }) }
 
   useEffect(() => {
     if (embedded) return
@@ -148,7 +148,8 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
 
       {/* Preview area */}
       <div ref={stageRef}
-        className="flex-1 overflow-hidden flex items-center justify-center select-none"
+        className={`flex-1 overflow-hidden flex justify-center select-none
+          ${alignTop ? 'items-start' : 'items-center'}`}
         style={{ overscrollBehavior: 'contain' }}>
         {!src ? (
           <div className="text-white/60 text-sm">Không có file để hiển thị</div>
@@ -181,7 +182,7 @@ export default function ZoomablePreview({ filePath, fileName, title, onClose, on
             onMouseDown={onMouseDown}
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale}) rotate(${rotate}deg)`,
-              transformOrigin: 'center center',
+              transformOrigin: alignTop && rotate % 180 === 0 ? 'top center' : 'center center',
               cursor: scale > 1 ? (dragRef.current ? 'grabbing' : 'grab') : 'default',
               maxWidth: rotate % 180 === 0 ? '95%' : '85%',
               maxHeight: rotate % 180 === 0 ? '85%' : '85%',
