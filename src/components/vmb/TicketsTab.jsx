@@ -692,13 +692,16 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
       )}
 
       {/* 2026-11-12: Σ Tổng — desktop hiện inline; mobile mở bằng FAB Σ. */}
-      <div className="hidden lg:block shrink-0">
+      <div className="hidden lg:block shrink-0 select-none">
         <BookingTotalsCard totals={displayTotals} loading={totalsLoading && companyId == null} />
       </div>
 
       {/* Desktop table — chiếm phần còn lại, cuộn trong khung bảng */}
       <div className="hidden lg:flex flex-1 min-h-0 bg-white rounded-2xl shadow border border-gray-100 overflow-hidden flex-col">
-        <div ref={desktopScrollRef} onScroll={onScrollLoadMore} className="flex-1 overflow-auto">
+        {/* select-none: kéo chuột trong bảng trước đây bôi xanh cả trang, nhìn
+            rất nghiệp dư. Mã booking và số vé vẫn chép được bằng cú bấm vào
+            chúng, nên không mất gì. */}
+        <div ref={desktopScrollRef} onScroll={onScrollLoadMore} className="flex-1 overflow-auto select-none">
           <table className="w-full text-xs border-collapse table-fixed">
             {/* 2026-11-11: không chèn comment JSX {/_ ... _/} giữa các <col/>
                 nữa — comment inline sinh ra whitespace text node giữa
@@ -795,7 +798,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
       </div>
 
       {/* Mobile cards — flex-1 overflow-auto */}
-      <div ref={mobileScrollRef} onScroll={onScrollLoadMore} className="lg:hidden flex-1 min-h-0 overflow-auto space-y-2">
+      <div ref={mobileScrollRef} onScroll={onScrollLoadMore} className="lg:hidden flex-1 min-h-0 overflow-auto space-y-2 select-none">
         {loading ? (
           <div className="text-center py-10 text-gray-400 text-sm">Đang tải…</div>
         ) : filteredRows.length === 0 ? (

@@ -641,14 +641,16 @@ function isSameDay(a, b) { return dayStart(a) === dayStart(b) }
 function formatCountdown(ms) {
   if (ms <= 0) return 'Quá hạn'
   const total = Math.floor(ms / 1000)
-  const d = Math.floor(total / 86400)
-  const h = Math.floor((total % 86400) / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  if (d > 0) return `${d}d ${h}h`
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s}s`
-  return `${s}s`
+  if (total < 3600) {
+    const m = Math.floor(total / 60)
+    const s = total % 60
+    return m > 0 ? `${m}m ${s}s` : `${s}s`
+  }
+  // Từ một giờ trở lên thì làm tròn phút thay vì cắt cụt: hai task lệch nhau
+  // vài chục giây sẽ cùng hiện một con số thay vì chênh nhau đúng một phút.
+  const mins = Math.round(ms / 60000)
+  if (mins >= 1440) return `${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h`
+  return `${Math.floor(mins / 60)}h ${mins % 60}m`
 }
 
 /** 2+ task cách nhau <45p coi như chồng khung giờ → xếp sang lane khác. */

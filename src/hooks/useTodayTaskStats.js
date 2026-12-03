@@ -61,15 +61,17 @@ export default function useTodayTaskStats() {
   return { pendingCount, nearestDeadline, countdownLabel, refresh }
 }
 
+// Cùng luật làm tròn với đồng hồ trên thẻ task ở tab Todo, để badge và thẻ
+// không bao giờ lệch nhau một phút.
 function formatCountdown(ms) {
   if (ms <= 0) return 'Quá hạn'
   const total = Math.floor(ms / 1000)
-  const d = Math.floor(total / 86400)
-  const h = Math.floor((total % 86400) / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  if (d > 0) return `${d}d ${h}h`
-  if (h > 0) return `${h}h${String(m).padStart(2, '0')}m`
-  if (m > 0) return `${m}m${String(s).padStart(2, '0')}s`
-  return `${s}s`
+  if (total < 3600) {
+    const m = Math.floor(total / 60)
+    const s = total % 60
+    return m > 0 ? `${m}m${String(s).padStart(2, '0')}s` : `${s}s`
+  }
+  const mins = Math.round(ms / 60000)
+  if (mins >= 1440) return `${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h`
+  return `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m`
 }

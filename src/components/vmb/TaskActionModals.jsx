@@ -1,5 +1,13 @@
 import { useState, useRef, useEffect } from 'react'
 import toast from 'react-hot-toast'
+
+/**
+ * Cắt giây và mili giây khỏi mốc deadline. Bộ chọn chỉ cho sửa ngày và giờ:phút,
+ * phần giây lặng lẽ lấy từ lúc mở form, nên hai task đặt cùng 10:00 mà tạo cách
+ * nhau nửa phút sẽ có deadline lệch nhau vài chục giây — đồng hồ đếm ngược của
+ * hai thẻ vì thế lệch nhau một phút, nhìn hệt như một thẻ bị treo.
+ */
+const onTheMinute = d => Math.floor(d.getTime() / 60000) * 60000
 import Modal from '../common/Modal'
 import DateTimePicker from './DateTimePicker'
 import { vmbFileUrl } from '../../services/api'
@@ -50,7 +58,7 @@ export function TaskFormModal({ open, initial, onClose, onSaved }) {
       const body = {
         unitName: unitName.trim(),
         description: description.trim(),
-        deadline: deadline.getTime(),
+        deadline: onTheMinute(deadline),
         note: note.trim(),
       }
       const res = isEdit ? await updateTodo(initial.id, body) : await createTodo(body)
@@ -190,7 +198,7 @@ export function TaskExtendModal({ open, task, onClose, onDone }) {
     if (!confirmMode) { setConfirmMode(true); return }
     setBusy(true)
     try {
-      const res = await extendTodo(task.id, deadline.getTime(), note)
+      const res = await extendTodo(task.id, onTheMinute(deadline), note)
       if (res.data?.error) throw new Error(res.data.message || 'Lỗi')
       toast.success('Đã gia hạn task')
       onDone?.(res.data.data)
