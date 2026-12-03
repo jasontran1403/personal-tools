@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import Modal from '../common/Modal'
 import RouteInput from './RouteInput'
@@ -47,6 +47,22 @@ import PassengerIdPickerModal from './PassengerIdPickerModal'
 //   mode === 'create': người dùng click ra ngoài / tắt modal / đổi tab
 //   không bị mất data đã nhập. Mở lại → tự load draft.
 const DRAFT_KEY = 'vmb.bookingForm.draft.v1'
+
+/**
+ * Bản nháp của cả hai chế độ, giữ trong sessionStorage: tắt nhầm modal hay
+ * chuyển sang tab khác vẫn còn nguyên, đóng hẳn trình duyệt thì mất. Mỗi
+ * booking một khoá riêng để sửa hai booking song song không đè nhau.
+ */
+const draftKeyOf = bookingId => `vmb.bookingForm.step.v1:${bookingId || 'new'}`
+
+function readStepDraft(bookingId) {
+  try {
+    const raw = sessionStorage.getItem(draftKeyOf(bookingId))
+    if (!raw) return null
+    const d = JSON.parse(raw)
+    return d && typeof d === 'object' && d.form ? d : null
+  } catch (_) { return null }
+}
 const INITIAL_FORM = () => ({
   kind: 'NEW',
   airlineCode: '',
@@ -108,7 +124,13 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
 
   // ── 2026-11-07: Init form — nếu create mode và có draft trong localStorage
   //   thì khôi phục. Edit mode luôn khởi tạo trống rồi load từ BE.
+  const bootDraft = useRef(readStepDraft(bookingId))
+
+  const [step, setStep] = useState(() => bootDraft.current?.step || 1)
+  const [invoiceMode, setInvoiceMode] = useState(() => bootDraft.current?.mode || 'SPLIT')
+
   const [form, setForm] = useState(() => {
+    if (bootDraft.current?.form) return { ...INITIAL_FORM(), ...bootDraft.current.form }
     if (!isEdit && typeof window !== 'undefined') {
       try {
         const raw = localStorage.getItem(DRAFT_KEY)
@@ -123,6 +145,21 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
     }
     return INITIAL_FORM()
   })
+
+  // Ghi nháp sau mỗi thay đổi — cả bước đang đứng lẫn chế độ của bước 2.
+  useEffect(() => {
+    if (loading) return
+    try {
+      if (isEdit || isFormDirty(form)) {
+        sessionStorage.setItem(draftKeyOf(bookingId),
+          JSON.stringify({ form, step, mode: invoiceMode }))
+      }
+    } catch (_) { /* hết chỗ thì thôi */ }
+  }, [form, step, invoiceMode, isEdit, bookingId, loading])
+
+  const clearStepDraft = useCallback(() => {
+    try { sessionStorage.removeItem(draftKeyOf(bookingId)) } catch (_) { }
+  }, [bookingId])
 
   // ── 2026-11-07: Sau khi state đã khởi tạo, set flag nếu khôi phục được ──
   useEffect(() => {
@@ -148,12 +185,15 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
   const resetForm = () => {
     setForm(INITIAL_FORM())
     setRestoredFromDraft(false)
+    setStep(1)
+    setInvoiceMode('SPLIT')
+    clearStepDraft()
     try { localStorage.removeItem(DRAFT_KEY) } catch (_) {}
   }
 
-  useEffect(() => {
-    if (!isEdit) return
-    ;(async () => {
+  const loadFromServer = useCallback(() => {
+    setLoading(true)
+    return (async () => {
       try {
         const res = await getBooking(bookingId)
         const b = res.data?.data
@@ -192,6 +232,9 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
             passengerId: t.passengerId || null,
             passengerDocumentType: t.passengerDocumentType || null,
             invoiceBuyer: !!t.invoiceBuyer,   // 2026-11-20: vé chọn làm bên mua HĐ
+            // 2026-12-03: nhóm hóa đơn trong cùng booking — vé cùng số nằm
+            // chung một hóa đơn; để trống là cả booking một hóa đơn.
+            invoiceSplitNo: t.invoiceSplitNo || 1,
             // 2026-11-12: Link vé qua chủ
             linkedBookingId: t.linkedBookingId || null,
             linkedBookingCode: t.linkedBookingCode || null,
@@ -241,7 +284,26 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
     // sẽ khiến effect này chạy lại và ghi đè state form (mất phần user đang gõ).
     // onClose ở đây chỉ dùng trong nhánh lỗi fallback → dùng ref hơi cũ vẫn OK.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEdit, bookingId])
+  }, [bookingId])
+
+  useEffect(() => {
+    if (!isEdit) return
+    // Có bản nháp của chính booking này → giữ nguyên những gì đang nhập dở,
+    // không kéo bản trên máy chủ đè lên.
+    if (bootDraft.current?.form) { setLoading(false); return }
+    loadFromServer()
+  }, [isEdit, loadFromServer])
+
+  /** Vứt bản nháp đang giữ, lấy lại dữ liệu gốc từ máy chủ. */
+  const discardDraft = () => {
+    clearStepDraft()
+    bootDraft.current = null
+    setRestoredFromDraft(false)
+    setStep(1)
+    setInvoiceMode('SPLIT')
+    if (isEdit) loadFromServer()
+    else setForm(INITIAL_FORM())
+  }
 
   const setField = (k, v) => setForm(f => ({ ...f, [k]: v }))
   const setTicket = (i, patch) => setForm(f => ({
@@ -502,6 +564,23 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
     }),
   }))
 
+
+  /**
+   * Vé không có số vé thì không tách hóa đơn được — hãng như VJ chỉ có mã
+   * booking, hóa đơn không có gì để phân biệt từng vé. Cũng là điều kiện để
+   * link riêng từng vé; không có số vé thì chỉ link được cả booking.
+   */
+  const numberedCount = form.tickets.filter(t => (t.ticketNumber || '').trim()).length
+  const allNumbered = form.tickets.length > 0 && numberedCount === form.tickets.length
+  const canSplit = allNumbered && form.tickets.length > 1
+  const canLinkPerTicket = allNumbered
+
+  // Mất điều kiện tách (xoá số vé chẳng hạn) thì đưa về link booking, kẻo
+  // người dùng đứng ở một màn hình không còn thao tác được gì.
+  useEffect(() => {
+    if (!canSplit && invoiceMode === 'SPLIT') setInvoiceMode('LINK')
+  }, [canSplit, invoiceMode])
+
   const MAX_TICKETS = 9
 
   const addTicket = () => setForm(f => {
@@ -534,17 +613,28 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
     tickets: f.tickets.length <= 1 ? f.tickets : f.tickets.filter((_, idx) => idx !== i),
   }))
 
-  const submit = async (e) => {
-    e.preventDefault()
+  /** Kiểm tra phần nhập liệu của bước 1; trả về false kèm toast nếu thiếu. */
+  const checkStep1 = () => {
     if (!form.tickets[0]?.passengerName?.trim()) {
-      return toast.error('Vé đầu tiên cần có tên khách hàng')
+      toast.error('Vé đầu tiên cần có tên khách hàng')
+      return false
     }
     if (form.currency === 'USD' && !form.exchangeRate) {
-      return toast.error('Vé USD cần nhập tỷ giá')
+      toast.error('Vé USD cần nhập tỷ giá')
+      return false
     }
     if (form.tickets.length > 9) {
-      return toast.error('Mỗi booking tối đa 9 vé')
+      toast.error('Mỗi booking tối đa 9 vé')
+      return false
     }
+    return true
+  }
+
+  const goStep2 = () => { if (checkStep1()) setStep(2) }
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!checkStep1()) { setStep(1); return }
 
     setBusy(true)
     try {
@@ -562,6 +652,10 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
           // 2026-11-08: Force HOA cho passengerName khi save (phòng trường hợp
           //   tên chèn vào trước đây đang lowercase ở DB).
           if (cleanT.passengerName) cleanT.passengerName = cleanT.passengerName.toUpperCase()
+          // 2026-12-03: vé nào chưa đặt nhóm thì coi như nhóm 1. Thiếu bước
+          // này, vé mới thêm (không có số) sẽ thành nhóm riêng và booking bị
+          // tách hóa đơn ngoài ý muốn.
+          cleanT.invoiceSplitNo = canSplit ? (Number(cleanT.invoiceSplitNo) || 1) : 1
           // 2026-11-20: Chuẩn hoá linkedBookingCode + linkedTicketIds (per-ticket).
           //   - Không link → bỏ cả 2 field.
           //   - Có link nhưng chưa chọn vé cụ thể → gửi linkedTicketIds = [] (BE
@@ -593,6 +687,7 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
         // ── 2026-11-07: Tạo thành công → xoá draft trong localStorage ──
         try { localStorage.removeItem(DRAFT_KEY) } catch (_) {}
       }
+      clearStepDraft()
       onSaved()
     } catch (err) {
       toast.error(err?.response?.data?.message || 'Lưu thất bại')
@@ -602,6 +697,27 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
   }
 
   const flatCompanies = useMemo(() => companyOptions(companies), [companies])
+
+  /**
+   * Công ty THẬT (không tính công ty mặc định "Khách lẻ"). Vé gắn công ty thật
+   * thì hóa đơn xuất cho công ty, lấy tên + MST + địa chỉ của công ty, không
+   * đụng tới hành khách — nên mục chọn bên mua là thừa.
+   */
+  const isRealCompany = useCallback(id => {
+    if (!id) return false
+    const c = flatCompanies.find(x => x.id === id)
+    return !!c && String(c.name || '').trim().toLowerCase() !== 'khách lẻ'
+  }, [flatCompanies])
+
+  // Khách lẻ mà chưa ai được chọn làm bên mua → mặc định hành khách đầu tiên
+  // của booking, khỏi để trống rồi phải đoán lúc xuất hóa đơn.
+  useEffect(() => {
+    if (!form.tickets.length) return
+    if (form.tickets.some(t => t.invoiceBuyer)) return
+    if (form.tickets.some(t => isRealCompany(t.companyId))) return
+    setForm(f => ({ ...f, tickets: f.tickets.map((t, idx) => ({ ...t, invoiceBuyer: idx === 0 })) }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.tickets, isRealCompany])
 
   return (
     <Modal
@@ -613,9 +729,12 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
       footer={
         <div className="flex items-center gap-2">
           {/* ── 2026-11-07: badge báo đã khôi phục draft + nút Reset ── */}
-          {!isEdit && restoredFromDraft && (
-            <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-md">
+          {(restoredFromDraft || (isEdit && bootDraft.current)) && (
+            <span className="flex items-center gap-2 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-md">
               📝 Đã khôi phục bản nháp
+              <button type="button" onClick={discardDraft} disabled={busy}
+                title={isEdit ? 'Bỏ bản nháp, lấy lại dữ liệu từ máy chủ' : 'Bỏ bản nháp'}
+                className="text-rose-700 hover:text-rose-900 font-bold">×</button>
             </span>
           )}
           <div className="flex-1" />
@@ -630,15 +749,30 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
               🔄 Reset
             </button>
           )}
+          {step === 2 && (
+            <button type="button" onClick={() => setStep(1)} disabled={busy}
+              className="px-4 py-2 text-sm rounded-lg text-gray-600 hover:bg-gray-200 disabled:opacity-50">
+              ← Quay lại
+            </button>
+          )}
           <button type="button" onClick={onClose} disabled={busy}
             className="px-4 py-2 text-sm rounded-lg text-gray-600 hover:bg-gray-200 disabled:opacity-50">
             Hủy
           </button>
           <button type="submit" form="bf-form" disabled={busy || loading}
-            className="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white
-                       hover:bg-blue-700 disabled:opacity-50">
+            className={`px-4 py-2 text-sm font-semibold rounded-lg disabled:opacity-50
+              ${step === 1
+                ? 'border border-blue-300 text-blue-700 hover:bg-blue-50'
+                : 'bg-blue-600 text-white hover:bg-blue-700'}`}>
             {busy ? 'Đang lưu…' : (isEdit ? 'Lưu thay đổi' : 'Tạo booking')}
           </button>
+          {step === 1 && (
+            <button type="button" onClick={goStep2} disabled={busy || loading}
+              className="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white
+                         hover:bg-blue-700 disabled:opacity-50">
+              Tiếp tục →
+            </button>
+          )}
         </div>
       }
     >
@@ -646,6 +780,26 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
         <div className="py-10 text-center text-gray-400 text-sm">Đang tải…</div>
       ) : (
         <form id="bf-form" onSubmit={submit} className="space-y-4">
+          {/* Hai bước: nhập booking/vé trước, chuyện hóa đơn để sau — một màn
+              hình nhồi cả hai thì mỗi lần thêm vé lại phải cuộn qua cả đống
+              thứ không liên quan. */}
+          <div className="flex items-center gap-2">
+            {[
+              { n: 1, label: 'Booking & vé' },
+              { n: 2, label: 'Hóa đơn' },
+            ].map(({ n, label }) => (
+              <button key={n} type="button"
+                onClick={() => (n === 1 ? setStep(1) : goStep2())}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors
+                  ${step === n ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}>
+                <span className={`w-5 h-5 rounded-full grid place-items-center text-[11px]
+                  ${step === n ? 'bg-white/20' : 'bg-white'}`}>{n}</span>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {step === 1 && (<>
           <Section title="Thông tin chung">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field label="Loại giao dịch" span={2}>
@@ -719,12 +873,6 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
               </label>
             </div>
 
-            {/* ── 2026-10-16: Gộp hóa đơn với booking khác (invoice group) ── */}
-            {/* ── 2026-11-12 Link theo HÓA ĐƠN cụ thể ở booking chủ ── */}
-            <InvoiceLinkSection
-              form={form} setField={setField} setForm={setForm} isEdit={isEdit}
-            />
-
             <Field label={<span>Ghi chú chung (booking) <span className="text-[10px] font-normal text-gray-500">— gõ <b>/tygiausd</b> để chèn tỷ giá USD hôm nay</span></span>}>
               <textarea rows={2} value={form.note}
                 onChange={onNoteChange}
@@ -752,13 +900,6 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
               💡 Sau khi lưu, click mã booking / số vé ở bảng để tải mặt vé lên.
               Vé thêm mới tự copy công ty + các giá / phí từ vé cuối để nhập nhanh.
             </div>
-            {form.tickets.length > 1 && (
-              <div className="text-[11px] text-indigo-700 mb-2 bg-indigo-50 border border-indigo-200 rounded-md p-2">
-                🧾 <b>Bên mua HĐ</b>: chọn 1 hành khách để lấy đúng thông tin người đó
-                (tên + CCCD/Hộ chiếu) lên <b>hóa đơn khách lẻ</b>. Không chọn → hệ thống tự
-                lấy người có giấy tờ. (Hóa đơn công ty không dùng mục này.)
-              </div>
-            )}
             <div className="text-[11px] text-blue-700 mb-2 bg-blue-50 border border-blue-200 rounded-md p-2">
               💰 <b>Mẹo nhập nhanh</b>: paste tổng tiền vé vào <b>Giá gốc</b> trước, sau đó paste
               các phí thu hộ (chuỗi kiểu <code>"79000AX"</code>, <code>"36362C4"</code>…) → hệ
@@ -771,17 +912,6 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
                     <div className="flex items-center justify-between mb-2 gap-2">
                       <div className="text-xs font-bold text-gray-700">Vé #{i + 1}</div>
                       <div className="flex items-center gap-3">
-                        {form.tickets.length > 1 && (
-                          <label className={`flex items-center gap-1 text-[11px] font-semibold cursor-pointer select-none
-                            ${t.invoiceBuyer ? 'text-indigo-700' : 'text-gray-500 hover:text-gray-700'}`}
-                            title="Lấy thông tin hành khách này lên hóa đơn (khách lẻ)">
-                            <input type="radio" name="invoiceBuyer"
-                              checked={!!t.invoiceBuyer}
-                              onChange={() => setInvoiceBuyer(i)}
-                              className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer" />
-                            🧾 Bên mua HĐ
-                          </label>
-                        )}
                         {form.tickets.length > 1 && (
                           <button type="button" onClick={() => removeTicket(i)}
                             className="text-xs text-rose-600 hover:text-rose-800 font-semibold">
@@ -917,46 +1047,29 @@ export default function BookingFormModal({ mode = 'create', bookingId, onClose, 
                         className="input" placeholder="Ghi chú tùy chọn" />
                     </Field>
 
-                    {/* 2026-11-19: Link RIÊNG từng vé sang booking chủ (chủ xuất HĐ hộ).
-                        Mỗi vé link độc lập → 1 booking n vé có thể link đi n booking khác.
-                        2026-11-20: Thêm checkbox chọn vé CỤ THỂ của booking chủ để link
-                        theo hoá đơn tách (nếu bỏ chọn hết = link TOÀN BỘ vé chủ như cũ). */}
-                    <div className="mt-2">
-                      <Field label={
-                        <span>🔗 Link sang booking <span className="text-[10px] text-gray-500 font-normal">(mã booking chủ — để trống = không link; mỗi vé link riêng)</span></span>
-                      }>
-                        <input type="text"
-                          value={t.linkedBookingCode || ''}
-                          onChange={e => {
-                            const code = e.target.value.toUpperCase().replace(/\s/g, '')
-                            // Đổi code → clear target ticket IDs cũ (vì chúng thuộc booking cũ).
-                            setTicket(i, { linkedBookingCode: code, linkedTicketIds: [] })
-                          }}
-                          className="input font-mono uppercase" placeholder="VD: QCZ5RR (để trống nếu không link)" />
-                      </Field>
-                      {(t.linkedBookingCode || '').trim() && (() => {
-                        const code = (t.linkedBookingCode || '').trim().toUpperCase()
-                        const cache = linkedBookingsCache[code]
-                        return (
-                          <>
-                            <div className="mt-1 text-[11px] text-emerald-700 font-semibold">
-                              ✓ Vé này sẽ được <span className="font-mono">{code}</span> xuất hóa đơn hộ
-                            </div>
-                            <LinkedTicketsPicker
-                              code={code}
-                              cache={cache}
-                              selectedIds={t.linkedTicketIds || []}
-                              onChange={(ids) => setTicket(i, { linkedTicketIds: ids })}
-                            />
-                          </>
-                        )
-                      })()}
-                    </div>
                   </div>
                 )
               })}
             </div>
           </Section>
+          </>)}
+
+          {step === 2 && (
+            <InvoiceStep
+              form={form}
+              setForm={setForm}
+              setField={setField}
+              setTicket={setTicket}
+              isEdit={isEdit}
+              mode={invoiceMode}
+              setMode={setInvoiceMode}
+              canSplit={canSplit}
+              canLinkPerTicket={canLinkPerTicket}
+              linkedBookingsCache={linkedBookingsCache}
+              isRealCompany={isRealCompany}
+              setInvoiceBuyer={setInvoiceBuyer}
+            />
+          )}
 
           <style>{`
             .input {
@@ -1018,6 +1131,8 @@ function newTicket() {
     commissionAmount: '',  // 2026-11-16: Số tiền hoa hồng (1 <= x < 999999999)
     costAmount: '',        // 2026-11-17: Giá vốn VNĐ (để trống = BE tự tính theo thành tiền)
     paidStatus: 'PENDING', note: '',
+    // 2026-12-03: nhóm hóa đơn — mặc định mọi vé cùng nhóm 1 = một hóa đơn
+    invoiceSplitNo: 1,
     fees: [],
     // 2026-10-16: Link tới Passenger khi chọn qua dropdown.
     passengerId: null,
@@ -1161,6 +1276,252 @@ function formatPaxName(raw) {
     .replace(/^\s+/, '')
     .toUpperCase()
 }
+// ═════════════════════════════════════════════════════════════════
+//  Bước 2 — Hóa đơn: tách vé thành nhiều hóa đơn, hoặc link sang
+//  booking chủ. Hai việc dùng chung dữ liệu vé nên gom một màn hình,
+//  chuyển qua lại bằng nút gạt.
+// ═════════════════════════════════════════════════════════════════
+function InvoiceStep({
+  form, setForm, setField, setTicket, isEdit, mode, setMode,
+  canSplit, canLinkPerTicket, linkedBookingsCache, isRealCompany, setInvoiceBuyer,
+}) {
+  const tickets = form.tickets || []
+  const noOf = t => Number(t.invoiceSplitNo) || 1
+
+  // Đánh số lại liên tục 1..n để không hở số khi một nhóm bị bỏ trống.
+  const groups = (() => {
+    const used = [...new Set(tickets.map(noOf))].sort((a, b) => a - b)
+    const remap = new Map(used.map((n, i) => [n, i + 1]))
+    const out = []
+    tickets.forEach((t, idx) => {
+      const g = remap.get(noOf(t)) || 1
+      if (!out[g - 1]) out[g - 1] = []
+      out[g - 1].push({ t, idx })
+    })
+    return out.filter(Boolean)
+  })()
+
+  const dragIdx = useRef(null)
+  const [dropTarget, setDropTarget] = useState(null)
+
+  /** Thả vé đang kéo vào nhóm số `no`, hoặc 'NEW' để mở một hóa đơn mới. */
+  const dropInto = no => {
+    const idx = dragIdx.current
+    dragIdx.current = null
+    setDropTarget(null)
+    if (idx == null) return
+    const target = no === 'NEW' ? Math.max(0, ...tickets.map(noOf)) + 1 : no
+    if (noOf(tickets[idx]) === target) return
+    setTicket(idx, { invoiceSplitNo: target })
+  }
+
+  /** Nút dự phòng cho màn cảm ứng — kéo thả không chạy trên điện thoại. */
+  const pullOut = idx => setTicket(idx, {
+    invoiceSplitNo: Math.max(0, ...tickets.map(noOf)) + 1,
+  })
+  const eachOwn = () => setForm(f => ({
+    ...f, tickets: f.tickets.map((t, i) => ({ ...t, invoiceSplitNo: i + 1 })),
+  }))
+  const mergeAll = () => setForm(f => ({
+    ...f, tickets: f.tickets.map(t => ({ ...t, invoiceSplitNo: 1 })),
+  }))
+
+  // Có vé gắn công ty thật thì hóa đơn lấy thông tin công ty, không cần chọn
+  // hành khách nào cả.
+  const retailOnly = tickets.length > 1 && !tickets.some(t => isRealCompany(t.companyId))
+
+  return (
+    <Section title="Hóa đơn">
+      {retailOnly && (
+        <div className="mb-3 p-3 rounded-xl bg-white border border-gray-200">
+          <div className="text-xs font-bold text-gray-700 mb-1">🧾 Bên mua trên hóa đơn (khách lẻ)</div>
+          <p className="text-[11px] text-gray-500 mb-2">
+            Hóa đơn khách lẻ ghi tên và giấy tờ của một hành khách. Mặc định là người đầu tiên.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {tickets.map((t, idx) => (
+              <label key={idx}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer
+                  ${t.invoiceBuyer
+                    ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
+                <input type="radio" name="invoiceBuyer" checked={!!t.invoiceBuyer}
+                  onChange={() => setInvoiceBuyer(idx)}
+                  className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer" />
+                {t.passengerName || `Vé #${idx + 1}`}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="inline-flex rounded-xl bg-gray-100 p-1 mb-3">
+        <button type="button" onClick={() => canSplit && setMode('SPLIT')}
+          disabled={!canSplit}
+          title={canSplit ? '' : 'Vé chưa có số vé nên không tách hóa đơn được'}
+          className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors
+            ${mode === 'SPLIT' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500'}
+            ${canSplit ? '' : 'opacity-40 cursor-not-allowed'}`}>
+          ⑃ Tách hóa đơn
+        </button>
+        <button type="button" onClick={() => setMode('LINK')}
+          className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors
+            ${mode === 'LINK' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500'}`}>
+          🔗 Link sang booking khác
+        </button>
+      </div>
+
+      {!canSplit && (
+        <div className="text-[11px] text-amber-800 mb-3 bg-amber-50 border border-amber-200 rounded-md p-2">
+          {tickets.length < 2
+            ? 'Booking chỉ có một vé nên không có gì để tách.'
+            : 'Các vé chưa có đủ số vé (hãng như VJ chỉ có mã booking) nên không tách hóa đơn được — hóa đơn sẽ gồm cả booking. Nhập số vé ở bước 1 nếu muốn tách.'}
+        </div>
+      )}
+
+      {mode === 'SPLIT' && canSplit && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <button type="button" onClick={eachOwn}
+              className="px-3 h-8 rounded-lg text-xs font-semibold bg-white border border-gray-300 text-gray-700 hover:bg-gray-100">
+              Tách mỗi vé 1 HĐ
+            </button>
+            <button type="button" onClick={mergeAll}
+              className="px-3 h-8 rounded-lg text-xs font-semibold bg-white border border-gray-300 text-gray-700 hover:bg-gray-100">
+              Gộp tất cả thành 1 HĐ
+            </button>
+            <div className="flex-1" />
+            <span className="text-xs font-bold text-indigo-700">
+              {groups.length} hóa đơn · {tickets.length} vé
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {groups.map((grp, gi) => {
+              const no = noOf(grp[0].t)
+              const hot = dropTarget === no
+              return (
+                <div key={gi}
+                  onDragOver={e => { e.preventDefault(); setDropTarget(no) }}
+                  onDragLeave={() => setDropTarget(cur => (cur === no ? null : cur))}
+                  onDrop={e => { e.preventDefault(); dropInto(no) }}
+                  className={`rounded-xl border-2 p-3 transition-colors
+                    ${hot ? 'border-indigo-500 bg-indigo-50' : 'border-indigo-200 bg-indigo-50/40'}`}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="text-xs font-bold text-indigo-800">
+                      Hóa đơn {gi + 1} · {grp.length} vé
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {grp.map(({ t, idx }) => (
+                      <div key={idx}
+                        draggable
+                        onDragStart={e => { dragIdx.current = idx; e.dataTransfer.effectAllowed = 'move' }}
+                        onDragEnd={() => { dragIdx.current = null; setDropTarget(null) }}
+                        className="flex items-center gap-3 px-3 py-2 rounded-lg bg-white border border-gray-200
+                          cursor-grab active:cursor-grabbing">
+                        <span className="text-gray-300 select-none">⠿</span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-bold text-gray-900 truncate">
+                            {t.passengerName || `Vé #${idx + 1}`}
+                          </p>
+                          <p className="text-[11px] text-gray-500 font-mono">
+                            {(t.ticketNumber || '').trim() || '—'}
+                          </p>
+                        </div>
+                        {grp.length > 1 && (
+                          <button type="button" onClick={() => pullOut(idx)}
+                            title="Tách vé này ra hóa đơn riêng"
+                            className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 whitespace-nowrap">
+                            ⤴ Tách riêng
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+
+            {/* Thả ra đây = tự tạo một hóa đơn mới cho vé đó, khỏi phải nhớ số nào còn trống */}
+            <div
+              onDragOver={e => { e.preventDefault(); setDropTarget('NEW') }}
+              onDragLeave={() => setDropTarget(cur => (cur === 'NEW' ? null : cur))}
+              onDrop={e => { e.preventDefault(); dropInto('NEW') }}
+              className={`rounded-xl border-2 border-dashed p-3 text-center text-[11px] font-semibold transition-colors
+                ${dropTarget === 'NEW'
+                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                  : 'border-gray-300 text-gray-400'}`}>
+              Kéo một vé thả vào đây để tách nó thành hóa đơn riêng
+            </div>
+          </div>
+
+          <p className="text-[11px] text-gray-500 mt-3 leading-relaxed">
+            Kéo một vé thả vào vé khác để hai vé chung một hóa đơn. Bên mua của từng hóa đơn
+            tự suy ra từ vé trong nhóm: có vé gắn công ty thì xuất cho công ty, không thì xuất
+            cho khách lẻ theo hành khách đã chọn.
+          </p>
+        </>
+      )}
+
+      {mode === 'LINK' && (
+        <>
+          <InvoiceLinkSection form={form} setField={setField} setForm={setForm} isEdit={isEdit} />
+
+          {!canLinkPerTicket ? (
+            <div className="mt-3 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">
+              Vé chưa có số vé nên chỉ link được cả booking bằng ô phía trên; muốn link riêng
+              từng vé thì nhập số vé ở bước 1 trước.
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2">
+              <div className="text-xs font-bold text-gray-700">Link riêng từng vé</div>
+              {tickets.map((t, idx) => {
+                const code = (t.linkedBookingCode || '').trim().toUpperCase()
+                return (
+                  <div key={idx} className="rounded-xl border border-gray-200 bg-white p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-gray-900 truncate">
+                          {t.passengerName || `Vé #${idx + 1}`}
+                        </p>
+                        <p className="text-[11px] text-gray-500 font-mono">{t.ticketNumber || '—'}</p>
+                      </div>
+                      <input type="text"
+                        value={t.linkedBookingCode || ''}
+                        onChange={e => setTicket(idx, {
+                          linkedBookingCode: e.target.value.toUpperCase().replace(/\s/g, ''),
+                          linkedTicketIds: [],
+                        })}
+                        placeholder="Mã booking chủ — để trống nếu không link"
+                        className="w-56 px-3 py-2 rounded-lg bg-white border border-gray-300 text-sm
+                          font-mono uppercase placeholder:normal-case placeholder:font-sans
+                          focus:border-indigo-500 focus:ring-2 focus:ring-indigo-400/30 outline-none" />
+                    </div>
+                    {code && (
+                      <>
+                        <div className="mt-1 text-[11px] text-emerald-700 font-semibold">
+                          ✓ Vé này sẽ được <span className="font-mono">{code}</span> xuất hóa đơn hộ
+                        </div>
+                        <LinkedTicketsPicker
+                          code={code}
+                          cache={linkedBookingsCache[code]}
+                          selectedIds={t.linkedTicketIds || []}
+                          onChange={ids => setTicket(idx, { linkedTicketIds: ids })}
+                        />
+                      </>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </Section>
+  )
+}
+
 // ────────────────────────────────────────────────────────────────────
 // ── 2026-11-12 Link = chọn HÀNH KHÁCH để chủ xuất hóa đơn hộ ────────
 //

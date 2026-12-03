@@ -90,6 +90,7 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const anchorRef = useRef(null)
   const pollRef = useRef(null)
   const loadRef = useRef(null)
+  const rowsRef = useRef([])
 
   const params = useMemo(() => ({
     q: q || undefined,
@@ -126,6 +127,40 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     }
   }, [params, account])
 
+  /**
+   * Nạp lại trang đầu rồi trộn vào danh sách đang có, không bật cờ `loading`.
+   * Khác `load()` ở chỗ không xoá danh sách, không nhảy về đầu, không mất
+   * các trang đã cuộn thêm và không bỏ các dòng đang tick chọn — bấm "Lấy
+   * thư mới" chỉ thấy thư mới chèn lên, phần còn lại đứng yên.
+   *
+   * Trộn theo `id` của dòng, chính là thư đại diện của chuỗi và không đổi khi
+   * chuỗi có thêm thư trả lời: dòng cũ được thay bằng bản mới (giờ, số thư
+   * trong chuỗi, trạng thái đã đọc), chuỗi hoàn toàn mới thì thêm vào.
+   */
+  const refreshSilent = useCallback(async () => {
+    if (!account) return 0
+    try {
+      const res = await listMails({ ...params, page: 0, size: PAGE_SIZE })
+      const d = res.data?.data
+      const fresh = d?.content || []
+      const known = new Set(rowsRef.current.map(r => r.id))
+      const added = fresh.filter(r => !known.has(r.id)).length
+
+      setRows(prev => {
+        const byId = new Map(prev.map(r => [r.id, r]))
+        for (const r of fresh) byId.set(r.id, r)
+        return [...byId.values()].sort(
+          (a, b) => (b.sentAt || 0) - (a.sentAt || 0) || (b.id - a.id)
+        )
+      })
+      setTotal(d?.totalElements || 0)
+      setTotalPages(d?.totalPages || 1)
+      return added
+    } catch (_) {
+      return 0
+    }
+  }, [params, account])
+
   const loadAccounts = useCallback(async () => {
     try {
       const res = await listMailAccounts()
@@ -136,6 +171,7 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     } catch (_) { /* không có hộp nào thì thanh chọn tự ẩn */ }
   }, [])
 
+  useEffect(() => { rowsRef.current = rows }, [rows])
   useEffect(() => { load() }, [load])
   // Mỗi lần danh sách đổi (đọc thư, đồng bộ, đánh dấu hàng loạt) thì cập
   // nhật lại con số trên từng hộp thư.
@@ -176,11 +212,11 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Có thư mới đẩy về qua WebSocket → nạp lại danh sách
+  // Có thư mới đẩy về qua WebSocket → chèn thêm, không dựng lại cả danh sách
   const firstSignal = useRef(true)
   useEffect(() => {
     if (firstSignal.current) { firstSignal.current = false; return }
-    load()
+    refreshSilent()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signal])
 
@@ -374,8 +410,14 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
         toast('Lượt lấy thư trước chưa xong, thử lại sau vài giây')
         return
       }
-      toast.success(added > 0 ? `Đã nhận ${added} thư mới` : 'Không có thư mới')
-      if (added > 0) load()
+      if (added > 0) {
+        const shown = await refreshSilent()
+        toast.success(shown > 0
+          ? `Đã nhận ${added} thư mới`
+          : `Đã nhận ${added} thư mới (ở hộp khác hoặc không khớp bộ lọc)`)
+      } else {
+        toast.success('Không có thư mới')
+      }
     } catch (e) {
       toast.error(e?.response?.data?.message || 'Đồng bộ thất bại')
     } finally {

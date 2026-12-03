@@ -115,6 +115,11 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
     qTimer.current = setTimeout(() => setQ(v.trim()), 300)
   }
 
+  // 2026-12-01: lockFilter — mở từ tab Công nợ, khóa danh sách theo đúng
+  //   khách hàng đã click:
+  //     { companyId }  → hóa đơn của công ty đó (BE lọc theo ticket.companyId)
+  //     { passengers: ['A','B'] } → khách lẻ / đoàn: hóa đơn có chứa vé mang
+  //                                 tên BẤT KỲ hành khách nào trong danh sách
   const params = useMemo(() => {
     const p = {}
     const f = dayStart(fromCreated), t = dayEnd(toCreated)
@@ -324,9 +329,11 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
 
       {/* Toolbar lọc */}
       <div className="shrink-0 flex flex-col gap-2 mb-2">
-        <input defaultValue={q} onChange={e => onSearch(e.target.value)}
-          placeholder="Tìm số hóa đơn, tên khách, số tiền…"
-          className="w-full px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none" />
+        {!lockFilter && (
+          <input defaultValue={q} onChange={e => onSearch(e.target.value)}
+            placeholder="Tìm số hóa đơn, tên khách, số tiền…"
+            className="w-full px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none" />
+        )}
         <div className="grid grid-cols-2 gap-2">
           <DateRangePicker compact value={{ from: fromCreated, to: toCreated }}
             onChange={({ from, to }) => { setFromCreated(from); setToCreated(to) }}
