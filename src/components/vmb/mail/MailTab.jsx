@@ -226,8 +226,10 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     try {
       const next = page + 1
       const res = await listMails({ ...params, page: next, size: PAGE_SIZE })
-      setRows(prev => [...prev, ...(res.data?.data?.content || [])])
+      const more = res.data?.data?.content || []
+      setRows(prev => [...prev, ...more])
       setPage(next)
+      return more
     } catch (e) {
       toast.error(e?.response?.data?.message || 'Không tải thêm được')
     } finally {
@@ -353,6 +355,25 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     } finally {
       setDetailLoading(false)
     }
+  }
+
+  /**
+   * Đi tới thư liền trước / liền sau ngay trong màn chi tiết, khỏi phải lùi ra
+   * danh sách rồi bấm vào dòng khác. Tới cuối danh sách đã tải mà còn trang
+   * nữa thì nạp thêm rồi mới nhảy.
+   */
+  const openIndex = openId == null ? -1 : rows.findIndex(r => r.id === openId)
+  const hasPrev = openIndex > 0
+  const hasNext = openIndex >= 0 && (openIndex < rows.length - 1 || page < totalPages - 1)
+
+  const goPrev = () => { if (hasPrev) openMail(rows[openIndex - 1]) }
+
+  const goNext = async () => {
+    if (openIndex < 0) return
+    if (openIndex < rows.length - 1) { openMail(rows[openIndex + 1]); return }
+    if (page >= totalPages - 1) return
+    const more = await loadMore()
+    if (more && more.length) openMail(more[0])
   }
 
   const closeMail = () => {
@@ -598,6 +619,11 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
               mail={detail}
               loading={detailLoading}
               onBack={closeMail}
+              onPrev={goPrev}
+              onNext={goNext}
+              hasPrev={hasPrev}
+              hasNext={hasNext}
+              position={openIndex >= 0 ? `${openIndex + 1}/${total || rows.length}` : ''}
               onToggleRead={(m, read) => markRead(m, read)}
               onBlock={(m) => setConfirmBlock(m)}
               onOpenFile={(a) => setPreview({ filePath: a.url, fileName: a.fileName })}

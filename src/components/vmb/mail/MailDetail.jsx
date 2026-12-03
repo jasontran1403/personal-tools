@@ -276,7 +276,8 @@ function absolutize(html) {
   return end < 0 ? trimTail(abs) : trimTail(abs.slice(0, end)) + abs.slice(end)
 }
 
-export default function MailDetail({ mail, loading, onBack, onToggleRead, onBlock, onOpenFile }) {
+export default function MailDetail({ mail, loading, onBack, onToggleRead, onBlock, onOpenFile,
+  onPrev, onNext, hasPrev, hasNext, position }) {
   const [infoOpen, setInfoOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(() => new Set())
 
@@ -324,10 +325,32 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
     setCollapsed(folded ? new Set() : new Set(thread.slice(1).map(it => it.id)))
   }, [folded, thread])
 
+  // Phím tắt J / K cho người quen lướt thư bằng bàn phím. Bỏ qua khi con trỏ
+  // đang ở trong ô nhập và khi đang giữ phím tổ hợp. Hai hàm điều hướng đổi
+  // danh tính mỗi lần vẽ lại nên giữ qua ref, khỏi gỡ rồi gắn lại listener
+  // liên tục.
+  const navRef = useRef({})
+  navRef.current = { onPrev, onNext, hasPrev, hasNext }
+
+  useEffect(() => {
+    const onKey = e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const el = document.activeElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      const nav = navRef.current
+      const k = e.key.toLowerCase()
+      if (k === 'j' && nav.hasNext) { e.preventDefault(); nav.onNext?.() }
+      if (k === 'k' && nav.hasPrev) { e.preventDefault(); nav.onPrev?.() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   if (loading || !mail) {
     return (
       <div className="h-full flex flex-col">
-        <BackBar onBack={onBack} />
+        <BackBar onBack={onBack} onPrev={onPrev} onNext={onNext}
+          hasPrev={hasPrev} hasNext={hasNext} position={position} />
         <div className="flex-1 flex items-center justify-center text-sm text-gray-400">
           {loading ? 'Đang mở thư…' : 'Chưa chọn thư'}
         </div>
@@ -337,7 +360,8 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
 
   return (
     <div className="h-full flex flex-col min-h-0">
-      <BackBar onBack={onBack}
+      <BackBar onBack={onBack} onPrev={onPrev} onNext={onNext}
+        hasPrev={hasPrev} hasNext={hasNext} position={position}
         right={
           <div className="flex items-center gap-1.5">
             {foldable && (
@@ -647,7 +671,11 @@ function SentAt({ ms }) {
   )
 }
 
-function BackBar({ onBack, right }) {
+function BackBar({ onBack, onPrev, onNext, hasPrev, hasNext, position, right }) {
+  const arrow = 'w-9 h-9 rounded-lg bg-white border border-gray-300 text-gray-700 text-base '
+    + 'font-semibold shrink-0 flex items-center justify-center hover:bg-gray-50 '
+    + 'disabled:opacity-30 disabled:cursor-not-allowed'
+
   return (
     <div className="shrink-0 flex items-center gap-3 mb-3">
       <button type="button" onClick={onBack}
@@ -656,6 +684,20 @@ function BackBar({ onBack, right }) {
         <span className="text-base leading-none">←</span>
         <span className="hidden sm:inline">Hộp thư</span>
       </button>
+
+      {/* Đi thẳng sang thư kế bên, khỏi lùi ra danh sách rồi bấm lại */}
+      {onPrev && (
+        <div className="flex items-center gap-1 shrink-0">
+          <button type="button" onClick={onPrev} disabled={!hasPrev}
+            title="Thư trước (phím K)" className={arrow}>↑</button>
+          <button type="button" onClick={onNext} disabled={!hasNext}
+            title="Thư sau (phím J)" className={arrow}>↓</button>
+          {position && (
+            <span className="ml-1 text-[11px] font-semibold text-gray-400 tabular-nums">{position}</span>
+          )}
+        </div>
+      )}
+
       <div className="flex-1" />
       {right}
     </div>
