@@ -4,12 +4,14 @@ import toast from 'react-hot-toast'
 import VmbFilePreviewModal from '../VmbFilePreviewModal'
 import ConfirmModal from '../../common/ConfirmModal'
 import MailDetail from './MailDetail'
+import MailBoxMenu, { BoxPicker } from './MailBoxMenu'
+import MailComposeModal from './MailComposeModal'
 import BlockedSendersModal from './BlockedSendersModal'
 import DateRangePicker from '../../common/DateRangePicker'
 import { fmtFull, senderFull, senderLabel } from './mailFormat'
 import {
   listMails, listMailAccounts, getMail, setMailRead, setMailStar, blockSender, syncMailNow, backfillMailbox,
-  getBackfillStatus, bulkSetRead, bulkSetStar, bulkBlockSenders,
+  getBackfillStatus, bulkSetRead, bulkSetStar, bulkBlockSenders, listMailBoxes, createMailBox, renameMailBox, deleteMailBox, bulkSetBox
 } from '../../../services/mailApi'
 
 /**
@@ -63,6 +65,9 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const [attachOnly, setAttachOnly] = useState(false)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [starredOnly, setStarredOnly] = useState(false)
+  const [boxes, setBoxes] = useState([])
+  const [boxId, setBoxId] = useState(null)        // null = Tất cả
+  const [compose, setCompose] = useState(false)   // modal "Thư mới"; trả lời soạn ngay trong chi tiết
   const [account, setAccount] = useState('')
   const [accounts, setAccounts] = useState([])
   const [fromDate, setFromDate] = useState('')
@@ -91,6 +96,8 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const pollRef = useRef(null)
   const loadRef = useRef(null)
   const rowsRef = useRef([])
+  const openIdRef = useRef(null)
+  const reloadDetailRef = useRef(null)
 
   const params = useMemo(() => ({
     q: q || undefined,
@@ -101,7 +108,8 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     account: account || undefined,
     fromDate: dayStart(fromDate) || undefined,
     toDate: dayEnd(toDate) || undefined,
-  }), [q, mode, attachOnly, unreadOnly, starredOnly, account, fromDate, toDate])
+    boxId: boxId || undefined,
+  }), [q, mode, attachOnly, unreadOnly, starredOnly, account, fromDate, toDate, boxId])
 
   const load = useCallback(async () => {
     // Chưa biết đang ở hộp nào thì chưa gọi — tránh một lượt tải gộp cả hai
@@ -143,16 +151,19 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
       const res = await listMails({ ...params, page: 0, size: PAGE_SIZE })
       const d = res.data?.data
       const fresh = d?.content || []
-      const known = new Set(rowsRef.current.map(r => r.id))
+      const prev = rowsRef.current
+      const known = new Set(prev.map(r => r.id))
       const added = fresh.filter(r => !known.has(r.id)).length
 
-      setRows(prev => {
-        const byId = new Map(prev.map(r => [r.id, r]))
-        for (const r of fresh) byId.set(r.id, r)
-        return [...byId.values()].sort(
-          (a, b) => (b.sentAt || 0) - (a.sentAt || 0) || (b.id - a.id)
-        )
-      })
+      const byId = new Map(prev.map(r => [r.id, r]))
+      for (const r of fresh) byId.set(r.id, r)
+      const merged = [...byId.values()].sort(
+        (a, b) => (b.sentAt || 0) - (a.sentAt || 0) || (b.id - a.id)
+      )
+      // Gán thẳng vào ref chứ không đợi vòng vẽ lại: nhịp tự nạp bên dưới so
+      // sánh ngay sau lệnh await này.
+      rowsRef.current = merged
+      setRows(merged)
       setTotal(d?.totalElements || 0)
       setTotalPages(d?.totalPages || 1)
       return added
@@ -160,6 +171,85 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
       return 0
     }
   }, [params, account])
+
+  /**
+   * Nạp lại danh sách theo nhịp, không đợi tín hiệu WebSocket.
+   *
+   * Thư mới về máy chủ đúng giờ nhưng giao diện chỉ biết khi nhận được bản tin
+   * đẩy; bản tin ấy rớt là màn hình đứng yên tới lúc bấm tay. Một lần gọi trang
+   * đầu mỗi 20 giây rẻ hơn nhiều so với việc ngồi nhìn hộp thư cũ. Tab ẩn thì
+   * nghỉ, hiện lại thì nạp ngay.
+   */
+  useEffect(() => {
+    const tick = async () => {
+      if (document.visibilityState !== 'visible') return
+      const id = openIdRef.current
+      const before = id == null ? null : rowsRef.current.find(r => r.id === id)
+      await refreshSilent()
+      if (id == null) return
+      const after = rowsRef.current.find(r => r.id === id)
+      // Chuỗi đang mở vừa có thêm thư → nạp lại phần chi tiết luôn
+      if (before && after
+        && (after.sentAt !== before.sentAt || after.threadCount !== before.threadCount)) {
+        reloadDetailRef.current?.()
+      }
+    }
+    const timer = setInterval(tick, 20000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [refreshSilent])
+
+  const loadBoxes = useCallback(async () => {
+    try {
+      const res = await listMailBoxes()
+      setBoxes(res.data?.data || [])
+    } catch (_) { /* thanh hộp hỏng thì danh sách thư vẫn chạy */ }
+  }, [])
+
+  useEffect(() => { loadBoxes() }, [loadBoxes])
+
+  /** Xếp các thư vào hộp, hoặc gỡ ra khi boxId = null. */
+  const assignBox = async (ids, toBox) => {
+    if (!ids.length) return
+    try {
+      const res = await bulkSetBox(ids, toBox)
+      const name = boxes.find(b => b.id === toBox)?.name
+      setRows(list => list.map(r => (ids.includes(r.id)
+        ? { ...r, boxId: toBox, boxName: toBox ? name : null }
+        : r)))
+      setDetail(d => (d && ids.includes(d.id)
+        ? { ...d, boxId: toBox, boxName: toBox ? name : null }
+        : d))
+      // Đang xem một hộp mà gỡ thư ra thì dòng đó phải biến khỏi danh sách
+      if (boxId && toBox !== boxId) setRows(list => list.filter(r => !ids.includes(r.id)))
+      loadBoxes()
+      toast.success(res.data?.message || (toBox ? 'Đã xếp vào hộp' : 'Đã gỡ khỏi hộp'))
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'Không xếp được hộp')
+    }
+  }
+
+  const addBox = async (name) => {
+    const res = await createMailBox(name)
+    await loadBoxes()
+    return res.data?.data
+  }
+
+  const editBox = async (id, name) => {
+    await renameMailBox(id, name)
+    await loadBoxes()
+    setRows(list => list.map(r => (r.boxId === id ? { ...r, boxName: name } : r)))
+  }
+
+  const removeBox = async (id) => {
+    await deleteMailBox(id)
+    if (boxId === id) setBoxId(null)
+    await loadBoxes()
+    setRows(list => list.map(r => (r.boxId === id ? { ...r, boxId: null, boxName: null } : r)))
+  }
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -171,7 +261,22 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
     } catch (_) { /* không có hộp nào thì thanh chọn tự ẩn */ }
   }, [])
 
+  /**
+   * Nạp lại riêng phần chi tiết của thư đang mở, không chớp màn hình, không
+   * đụng tới vị trí cuộn — dùng khi chuỗi đang xem vừa có thêm thư trả lời.
+   */
+  const reloadDetail = useCallback(async () => {
+    const id = openIdRef.current
+    if (id == null) return
+    try {
+      const res = await getMail(id)
+      setDetail(res.data?.data || null)
+    } catch (_) { /* lượt sau nạp lại */ }
+  }, [])
+
   useEffect(() => { rowsRef.current = rows }, [rows])
+  useEffect(() => { openIdRef.current = openId }, [openId])
+  useEffect(() => { reloadDetailRef.current = reloadDetail }, [reloadDetail])
   useEffect(() => { load() }, [load])
   // Mỗi lần danh sách đổi (đọc thư, đồng bộ, đánh dấu hàng loạt) thì cập
   // nhật lại con số trên từng hộp thư.
@@ -424,20 +529,29 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
   const doSync = async () => {
     setSyncing(true)
     try {
-      const res = await syncMailNow()
-      const data = res.data?.data || {}
+      // Máy chủ đang bận một lượt khác thì tự chờ rồi gọi lại, chứ không bắt
+      // người dùng đứng bấm lại nút.
+      let data = {}
+      for (let i = 0; i < 4; i++) {
+        const res = await syncMailNow()
+        data = res.data?.data || {}
+        if (!data.skipped) break
+        await refreshSilent()
+        await new Promise(r => setTimeout(r, 2500))
+      }
       const added = data.added || 0
       if (data.skipped) {
-        toast('Lượt lấy thư trước chưa xong, thử lại sau vài giây')
+        toast('Máy chủ còn đang lấy thư, danh sách đã được làm mới — thử lại sau ít giây')
         return
       }
+      const shown = await refreshSilent()
+      await reloadDetail()
       if (added > 0) {
-        const shown = await refreshSilent()
         toast.success(shown > 0
           ? `Đã nhận ${added} thư mới`
           : `Đã nhận ${added} thư mới (ở hộp khác hoặc không khớp bộ lọc)`)
       } else {
-        toast.success('Không có thư mới')
+        toast.success(shown > 0 ? `Đã nhận ${shown} thư mới` : 'Không có thư mới')
       }
     } catch (e) {
       toast.error(e?.response?.data?.message || 'Đồng bộ thất bại')
@@ -477,12 +591,13 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
           <div className="shrink-0 flex items-center gap-2 mb-2 flex-wrap">
             <div className="text-base font-bold text-gray-900 flex items-center gap-2">
               ✉️ Hộp thư
-              {unread > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold">
-                  {unread} chưa đọc
-                </span>
-              )}
             </div>
+
+            <button type="button" onClick={() => setCompose(true)}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white
+                hover:bg-blue-700">
+              ✍️ Soạn thư
+            </button>
 
             {/* Mỗi địa chỉ là một hộp thư riêng — đổi hộp thì nạp lại danh sách
                 của đúng hộp đó, không trộn chung rồi gắn nhãn từng dòng nữa. */}
@@ -545,6 +660,14 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
               <Chip active={attachOnly} onClick={() => setAttachOnly(v => !v)}>📎 Có đính kèm</Chip>
               <Chip active={unreadOnly} onClick={() => setUnreadOnly(v => !v)}>Chưa đọc</Chip>
               <Chip active={starredOnly} onClick={() => setStarredOnly(v => !v)}>⭐ Có sao</Chip>
+              <MailBoxMenu
+                boxes={boxes}
+                boxId={boxId}
+                onPick={setBoxId}
+                onCreate={addBox}
+                onRename={editBox}
+                onDelete={removeBox}
+              />
             </div>
           </div>
 
@@ -596,7 +719,9 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
                     onOpen={() => openMail(r)}
                     onToggleRead={() => markRead(r, !r.seen)}
                     onToggleStar={() => markStar(r, !r.starred)}
-                    onBlock={() => setConfirmBlock(r)} />
+                    onBlock={() => setConfirmBlock(r)}
+                    boxes={boxes}
+                    onAssignBox={(toBox) => assignBox([r.id], toBox)} />
                 ))}
                 {loadingMore && (
                   <div className="py-4 text-center text-xs text-gray-400">Đang tải thêm…</div>
@@ -619,6 +744,11 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
               mail={detail}
               loading={detailLoading}
               onBack={closeMail}
+              boxes={boxes}
+              onAssignBox={(toBox) => assignBox([detail.id], toBox)}
+              accounts={accounts}
+              defaultAccount={account || accounts[0]?.email || ''}
+              onSent={() => { reloadDetail(); refreshSilent() }}
               onPrev={goPrev}
               onNext={goNext}
               hasPrev={hasPrev}
@@ -644,6 +774,16 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
       {blockedOpen && (
         <BlockedSendersModal onClose={() => setBlockedOpen(false)} onChanged={load} />
       )}
+
+      <MailComposeModal
+        open={compose}
+        mode="new"
+        source={null}
+        accounts={accounts}
+        defaultAccount={account || accounts[0]?.email || ''}
+        onClose={() => setCompose(false)}
+        onSent={() => { refreshSilent(); reloadDetail() }}
+      />
 
       {confirmRepair && (
         <ConfirmModal
@@ -687,7 +827,8 @@ export default function MailTab({ unread = 0, signal = 0, onUnread }) {
  * 1 dòng thư: ô chọn, người gửi (kèm badge hộp nhận), tiêu đề, giờ.
  * Thư chưa đọc in đậm + có chấm xanh; thư gắn sao nền vàng + ⭐.
  */
-function MailRow({ row, checked, onCheck, onOpen, onToggleRead, onToggleStar, onBlock }) {
+function MailRow({ row, checked, onCheck, onOpen, onToggleRead, onToggleStar, onBlock,
+  boxes, onAssignBox }) {
   const unseen = !row.seen
   const files = row.attachmentNames || []
   const snippet = (row.snippet || '').length > SNIPPET_MAX
@@ -734,6 +875,13 @@ function MailRow({ row, checked, onCheck, onOpen, onToggleRead, onToggleStar, on
             💬 {row.threadCount}
           </span>
         )}
+        {row.boxName && (
+          <span title={`Đang nằm trong hộp ${row.boxName}`}
+            className="shrink-0 max-w-[110px] truncate px-1.5 py-0.5 rounded-full
+              bg-violet-100 text-violet-700 text-[10px] font-bold">
+            📂 {row.boxName}
+          </span>
+        )}
       </div>
 
       <div className="flex-1 min-w-0">
@@ -759,6 +907,22 @@ function MailRow({ row, checked, onCheck, onOpen, onToggleRead, onToggleStar, on
       </div>
 
       <div className="shrink-0 flex items-center gap-1">
+        {row.boxId != null && (
+          <button type="button" title={`Gỡ khỏi hộp ${row.boxName || ''}`}
+            onClick={e => { e.stopPropagation(); onAssignBox(null) }}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs
+              text-violet-700 hover:bg-violet-50 opacity-0 group-hover:opacity-100 transition-opacity">
+            📂✕
+          </button>
+        )}
+        <BoxPicker
+          boxes={boxes}
+          currentBoxId={row.boxId}
+          onAssign={onAssignBox}
+          label="📂"
+          title="Xếp thư này vào hộp"
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-xs
+            text-gray-500 hover:bg-gray-100 opacity-0 group-hover:opacity-100 transition-opacity" />
         <button type="button" title={row.seen ? 'Đánh dấu chưa đọc' : 'Đánh dấu đã đọc'}
           onClick={e => { e.stopPropagation(); onToggleRead() }}
           className="w-7 h-7 rounded-lg flex items-center justify-center text-xs

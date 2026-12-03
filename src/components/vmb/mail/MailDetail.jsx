@@ -1,6 +1,8 @@
 // src/components/vmb/mail/MailDetail.jsx
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Modal from '../../common/Modal'
+import { BoxPicker } from './MailBoxMenu'
+import MailComposer from './MailComposer'
 import { fmtFull, fmtAgo, isToday, fmtSize, senderFull } from './mailFormat'
 import { vmbFileUrl } from '../../../services/api'
 
@@ -277,9 +279,13 @@ function absolutize(html) {
 }
 
 export default function MailDetail({ mail, loading, onBack, onToggleRead, onBlock, onOpenFile,
-  onPrev, onNext, hasPrev, hasNext, position }) {
+  onPrev, onNext, hasPrev, hasNext, position, boxes = [], onAssignBox,
+  accounts = [], defaultAccount = '', onSent }) {
   const [infoOpen, setInfoOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(() => new Set())
+  // Trả lời ngay trong chuỗi: ô soạn thư hiện ra ngay dưới thư được bấm,
+  // không bật modal che mất nội dung đang đọc.
+  const [replyTo, setReplyTo] = useState(null)
 
   // API trả theo thứ tự thời gian tăng dần; đảo lại để thư mới nhất nằm trên
   // cùng — mở thư ra là thấy ngay diễn biến gần nhất.
@@ -307,6 +313,7 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
   useEffect(() => {
     const list = Array.isArray(mail?.thread) ? mail.thread : []
     setCollapsed(new Set(list.slice(0, -1).map(it => it.id)))
+    setReplyTo(null)
   }, [mail?.id])
 
   const foldable = thread.length > 1
@@ -324,6 +331,11 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
   const toggleAll = useCallback(() => {
     setCollapsed(folded ? new Set() : new Set(thread.slice(1).map(it => it.id)))
   }, [folded, thread])
+
+  /** Ô trả lời vừa hiện ra thì kéo luôn vào tầm mắt, khỏi phải tự cuộn tìm. */
+  const scrollHere = useCallback(node => {
+    if (node) node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [])
 
   // Phím tắt J / K cho người quen lướt thư bằng bàn phím. Bỏ qua khi con trỏ
   // đang ở trong ô nhập và khi đang giữ phím tổ hợp. Hai hàm điều hướng đổi
@@ -371,6 +383,26 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
                 {folded ? '🔽 Mở hết' : '🔼 Thu gọn hết'}
               </button>
             )}
+            {onAssignBox && (
+              <>
+                {mail.boxName && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg
+                    bg-violet-100 text-violet-700 text-[11px] font-bold">
+                    📂 {mail.boxName}
+                    <button type="button" title="Gỡ khỏi hộp"
+                      onClick={() => onAssignBox(null)}
+                      className="text-violet-500 hover:text-rose-600 font-bold">×</button>
+                  </span>
+                )}
+                <BoxPicker
+                  boxes={boxes}
+                  currentBoxId={mail.boxId}
+                  onAssign={onAssignBox}
+                  label={mail.boxName ? '📂 Đổi hộp' : '📂 Xếp vào hộp'}
+                  title="Xếp thư này vào hộp"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-100" />
+              </>
+            )}
             <button type="button" onClick={() => onToggleRead(mail, !mail.seen)}
               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-100">
               {mail.seen ? '📩 Đánh dấu chưa đọc' : '📭 Đánh dấu đã đọc'}
@@ -413,10 +445,31 @@ export default function MailDetail({ mail, loading, onBack, onToggleRead, onBloc
         </div>
 
         {thread.map((item, i) => (
-          <ThreadCard key={item.id} item={item} index={i} total={thread.length}
-            collapsed={collapsed.has(item.id) && thread.length > 1}
-            onToggle={() => toggleOne(item.id)}
-            onOpenFile={onOpenFile} />
+          <Fragment key={item.id}>
+            <ThreadCard item={item} index={i} total={thread.length}
+              collapsed={collapsed.has(item.id) && thread.length > 1}
+              onToggle={() => toggleOne(item.id)}
+              onOpenFile={onOpenFile}
+              onReply={(src, all) => setReplyTo({ mode: all ? 'replyAll' : 'reply', source: src })}
+              accountEmail={mail.accountEmail}
+              subject={mail.subject} />
+
+            {replyTo?.source?.id === item.id && (
+              <div ref={scrollHere}
+                className="bg-white border-2 border-blue-300 rounded-2xl px-4 py-3 shadow-sm">
+                <MailComposer
+                  key={`${replyTo.mode}-${item.id}`}
+                  inline
+                  mode={replyTo.mode}
+                  source={replyTo.source}
+                  accounts={accounts}
+                  defaultAccount={defaultAccount || mail.accountEmail}
+                  onCancel={() => setReplyTo(null)}
+                  onSent={() => { setReplyTo(null); onSent?.() }}
+                />
+              </div>
+            )}
+          </Fragment>
         ))}
       </div>
 
@@ -450,7 +503,8 @@ function previewOf(item) {
     .replace(/\s+/g, ' ').trim().slice(0, 160)
 }
 
-function ThreadCard({ item, index, total, collapsed, onToggle, onOpenFile }) {
+function ThreadCard({ item, index, total, collapsed, onToggle, onOpenFile, onReply,
+  accountEmail, subject }) {
   const frameRef = useRef(null)
   const dark = useIsDark()
   const [plain, setPlain] = useState(false)
@@ -595,6 +649,23 @@ function ThreadCard({ item, index, total, collapsed, onToggle, onOpenFile }) {
         </div>
       </div>
 
+      {/* Trả lời ngay tại thư đang xem: chuỗi dài thì người dùng thường muốn
+          đáp lại đúng thư đó chứ không phải thư mới nhất. */}
+      {onReply && !collapsed && (
+        <div className="px-4 pb-3 pt-1 flex items-center gap-2">
+          <button type="button" onClick={() => onReply(replySource(item, accountEmail, subject), false)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-300
+              bg-white text-gray-700 hover:bg-gray-50">
+            ↩ Trả lời
+          </button>
+          <button type="button" onClick={() => onReply(replySource(item, accountEmail, subject), true)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-300
+              bg-white text-gray-700 hover:bg-gray-50">
+            ↩↩ Trả lời tất cả
+          </button>
+        </div>
+      )}
+
       {files.length > 0 && !collapsed && (
         <div className="px-4 py-3 border-b border-dashed border-gray-200">
           <div className="text-[11px] uppercase tracking-wide text-gray-400 mb-2">
@@ -655,6 +726,22 @@ function ThreadCard({ item, index, total, collapsed, onToggle, onOpenFile }) {
  * Giờ gửi; thư trong ngày kèm "… trước" và tự nhảy mỗi 30 giây, khỏi phải
  * tải lại trang mới thấy số đúng.
  */
+/** Gói một thư trong chuỗi thành nguồn cho màn soạn thư. */
+function replySource(item, accountEmail, subject) {
+  return {
+    id: item.id,
+    accountEmail,
+    fromName: item.fromName,
+    fromEmail: item.fromEmail,
+    toList: item.toList,
+    ccList: item.ccList,
+    subject: subject,
+    sentAt: item.sentAt,
+    bodyHtml: item.bodyHtml,
+    bodyText: item.bodyText,
+  }
+}
+
 function SentAt({ ms }) {
   const today = isToday(ms)
   const [now, setNow] = useState(() => Date.now())
@@ -672,7 +759,7 @@ function SentAt({ ms }) {
 }
 
 function BackBar({ onBack, onPrev, onNext, hasPrev, hasNext, position, right }) {
-  const arrow = 'w-9 h-9 rounded-lg bg-white border border-gray-300 text-gray-700 text-base '
+  const arrow = 'w-9 h-9 rounded-lg bg-white border border-gray-300 text-gray-700 text-xl leading-none '
     + 'font-semibold shrink-0 flex items-center justify-center hover:bg-gray-50 '
     + 'disabled:opacity-30 disabled:cursor-not-allowed'
 
@@ -689,9 +776,9 @@ function BackBar({ onBack, onPrev, onNext, hasPrev, hasNext, position, right }) 
       {onPrev && (
         <div className="flex items-center gap-1 shrink-0">
           <button type="button" onClick={onPrev} disabled={!hasPrev}
-            title="Thư trước (phím K)" className={arrow}>↑</button>
+            title="Thư trước (phím K)" className={arrow}>‹</button>
           <button type="button" onClick={onNext} disabled={!hasNext}
-            title="Thư sau (phím J)" className={arrow}>↓</button>
+            title="Thư sau (phím J)" className={arrow}>›</button>
           {position && (
             <span className="ml-1 text-[11px] font-semibold text-gray-400 tabular-nums">{position}</span>
           )}

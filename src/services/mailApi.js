@@ -58,3 +58,40 @@ export const bulkSetStar = (ids, starred) =>
 
 export const bulkBlockSenders = (ids) =>
   api.post('/api/tools/vmb/mail/bulk/block', { ids })
+
+// ── Hộp phân loại thư (2026-12-03) ───────────────────────────────────
+export const listMailBoxes = () =>
+  api.get('/api/tools/vmb/mail/boxes')
+
+export const createMailBox = (name) =>
+  api.post('/api/tools/vmb/mail/boxes', { name })
+
+export const renameMailBox = (id, name) =>
+  api.put(`/api/tools/vmb/mail/boxes/${id}`, { name })
+
+export const deleteMailBox = (id) =>
+  api.delete(`/api/tools/vmb/mail/boxes/${id}`)
+
+/** boxId = null → gỡ thư khỏi hộp đang chứa nó */
+export const bulkSetBox = (ids, boxId) =>
+  api.post('/api/tools/vmb/mail/bulk/box', { ids, boxId })
+
+// ── Soạn và gửi thư (2026-12-03) ─────────────────────────────────────
+
+/**
+ * Gửi thư. Dùng multipart vì có đính kèm: phần "payload" là JSON, phần
+ * "files" là các tệp. Blob phải mang type application/json thì Spring mới
+ * dựng được SendRequest từ nó.
+ */
+export const sendMail = (payload, files = []) => {
+  const form = new FormData()
+  form.append('payload', new Blob([JSON.stringify(payload)], { type: 'application/json' }))
+  for (const f of files) form.append('files', f)
+  return api.post('/api/tools/vmb/mail/send', form)
+}
+
+export const getSignature = (account) =>
+  api.get('/api/tools/vmb/mail/signature', { params: { account } })
+
+export const saveSignature = (account, html) =>
+  api.put('/api/tools/vmb/mail/signature', { account, html })
