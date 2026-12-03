@@ -484,7 +484,10 @@ function TaskCard({ task, tick, lane, laneTotal, onAction, onClick, onEdit, onDe
   const left = width * lane
 
   void tick // ép re-render mỗi giây → countdown update
-  const remainMs = task.deadline - Date.now()
+  // Cắt deadline về đầu phút trước khi trừ. Deadline cũ lỡ mang giây lẻ
+  // (bộ chọn chỉ sửa giờ:phút, giây lấy từ lúc mở form), nên hai task cùng
+  // ghi 10:00 mà lệch nhau 35 giây sẽ hiện hai con số chênh nhau một phút.
+  const remainMs = onTheMinute(task.deadline) - Date.now()
   const nearDeadline = task.status === 'PENDING' && remainMs > 0 && remainMs < 2 * 60 * 60 * 1000
   const overdue = task.status === 'PENDING' && remainMs <= 0
 
@@ -638,19 +641,19 @@ function range(from, to) { const a = []; for (let i = from; i < to; i++) a.push(
 function dayStart(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
 function isSameDay(a, b) { return dayStart(a) === dayStart(b) }
 
+const onTheMinute = ts => Math.floor(ts / 60000) * 60000
+
 function formatCountdown(ms) {
   if (ms <= 0) return 'Quá hạn'
   const total = Math.floor(ms / 1000)
-  if (total < 3600) {
-    const m = Math.floor(total / 60)
-    const s = total % 60
-    return m > 0 ? `${m}m ${s}s` : `${s}s`
-  }
-  // Từ một giờ trở lên thì làm tròn phút thay vì cắt cụt: hai task lệch nhau
-  // vài chục giây sẽ cùng hiện một con số thay vì chênh nhau đúng một phút.
-  const mins = Math.round(ms / 60000)
-  if (mins >= 1440) return `${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h`
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`
+  const d = Math.floor(total / 86400)
+  const h = Math.floor((total % 86400) / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (d > 0) return `${d}d ${h}h`
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m ${s}s`
+  return `${s}s`
 }
 
 /** 2+ task cách nhau <45p coi như chồng khung giờ → xếp sang lane khác. */

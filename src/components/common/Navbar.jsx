@@ -44,7 +44,7 @@ export default function Navbar({ tabs, active, onChange, onLogout, userName }) {
               key={key}
               type="button"
               onClick={() => handleClick(key)}
-              className={`flex items-center gap-1.5 px-3 sm:px-4 h-12 text-sm font-semibold
+              className={`nav-tab flex items-center gap-1.5 px-3 sm:px-4 h-12 text-sm font-semibold
                 border-b-2 -mb-px whitespace-nowrap shrink-0 transition-colors
                 ${isActive
                   ? 'border-blue-600 text-blue-700'

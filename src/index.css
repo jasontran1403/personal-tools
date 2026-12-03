@@ -58,3 +58,37 @@ html.dark .tools-toast {
   color: #f1f5f9 !important;
   box-shadow: 0 10px 24px rgba(0,0,0,0.5) !important;
 }
+/* ── Không cho bôi đen giao diện ──────────────────────────────────
+ * Kéo chuột trong bảng trước đây tô xanh cả trang: nav, tiêu đề cột,
+ * số liệu, nhìn rất nghiệp dư. Khoá chọn chữ ở toàn bộ giao diện, chỉ
+ * mở lại ở những chỗ người dùng thật sự cần chép hoặc gõ.
+ *   · ô nhập, vùng soạn thảo: luôn chọn được
+ *   · .selectable: đánh dấu tay cho đoạn nào cần chép
+ *   · nội dung trong iframe (thư, xem trước PDF) không chịu ảnh hưởng
+ *     của luật này vì nằm ở tài liệu khác
+ */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+select,
+[contenteditable='true'],
+[contenteditable='']:not([contenteditable='false']),
+.selectable,
+.selectable * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ── Bỏ khung focus quanh tab trên thanh điều hướng ──
+ * Bấm vào tab rồi gõ phím mũi tên là trình duyệt vẽ một khung bo quanh
+ * tab đang giữ tiêu điểm. Tab đang chọn đã có gạch chân riêng nên khung
+ * này chỉ làm rối. Các nút khác vẫn giữ khung focus cho thao tác bàn phím.
+ */
+.nav-tab:focus,
+.nav-tab:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
