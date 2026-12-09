@@ -33,8 +33,14 @@ export function invoicesOfTicket(b, ticketId) {
   return invs.filter(i => !i.ticketIds || i.ticketIds.length === 0)
 }
 
+/** Booking đã được hãng hoàn/hủy — loại khỏi công nợ/doanh thu/tổng. */
+export function isAirlineRefunded(b) {
+  return Boolean(b?.airlineRefunded)
+}
+
 /** Vé này còn nợ (chưa thu đủ) hay không. */
 export function isTicketUnpaid(b, t) {
+  if (isAirlineRefunded(b)) return false               // 2026-12-08: vé đã hoàn → không nợ
   if ((b?.paymentStatus || 'UNPAID') === 'PAID') return false
   if (ticketSellRaw(t, b) <= 0.5) return false          // vé 0đ → không có nợ
   const invs = invoicesOfTicket(b, t.id)

@@ -566,7 +566,9 @@ export default function CustomersTab({ onOpenInvoices }) {
           //   hydrate nhẹ → nhanh hơn nhiều so với bản đầy đủ.
           const res = await listBookings({ page: 0, size: 2000, compact: true })
           const all = res.data?.data?.content || []
-          if (!cancel) setBookings(all)
+          // 2026-12-08: Loại booking đã được hãng hoàn/hủy khỏi mọi tổng hợp
+          //   (công nợ / doanh thu / báo cáo) ở tab Công nợ.
+          if (!cancel) setBookings(all.filter(b => !b.airlineRefunded))
         } catch (e) {
           console.error('[customers load bookings]', e)
           toast.error('Không tải được booking')
@@ -1213,6 +1215,33 @@ export default function CustomersTab({ onOpenInvoices }) {
                   className={`flex-1 px-3 py-2 rounded-lg text-xs font-semibold border ${kind === 'walkin' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-600 border-gray-300'}`}>
                   👤 Khách lẻ
                 </button>
+              </div>
+            </div>
+            {/* 2026-12-09: Sắp xếp danh sách (mobile) — bảng desktop sort bằng
+                click header, mobile không có nên bổ sung ở đây. Bấm lại cùng
+                tiêu chí để đảo chiều cao ↔ thấp. */}
+            <div className="pt-1">
+              <div className="text-xs font-semibold text-gray-600 mb-1">Sắp xếp</div>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { key: 'revenue', label: '🎫 Doanh thu' },
+                  { key: 'debt', label: '💰 Công nợ' },
+                  { key: 'ticketCount', label: '📄 Số vé' },
+                  { key: 'iss', label: '🧾 Phí xuất vé' },
+                  { key: 'date', label: '🕑 Gần đây' },
+                ].map(o => {
+                  const active = sortKey === o.key
+                  const arrow = active ? (sortDir === 'asc' ? ' ▲' : ' ▼') : ''
+                  return (
+                    <button key={o.key} type="button" onClick={() => toggleSort(o.key)}
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold border text-left ${active ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-300'}`}>
+                      {o.label}{arrow}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="text-[11px] text-gray-500 mt-1">
+                Bấm lại tiêu chí đang chọn để đảo chiều cao ↔ thấp.
               </div>
             </div>
           </div>

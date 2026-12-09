@@ -25,13 +25,25 @@ export const groupVnInt = (v) => {
  * • Layout full width, màu dịu dễ đọc, số dư để màu trung tính.
  */
 
-// Dải accent trái + nền icon. Dùng tone -600 (đậm vừa), giữ nguyên ở 2 theme.
+// 2026-12-08: Bảng màu mới — dịu & hiện đại (bỏ các tone -600 bão hòa cũ:
+//   teal/cyan/blue/violet). Dải accent mảnh dùng -500, nền icon dùng tint -50
+//   + chữ -700 (đều có override darkmode.css nên hợp cả 2 theme).
 const ACCENTS = {
-  CASH:       { bar: 'bg-emerald-600', icon: '💵', chip: 'bg-emerald-100 text-emerald-700' },
-  HD:         { bar: 'bg-blue-600',    icon: '🏦', chip: 'bg-blue-100 text-blue-700' },
-  VCB:        { bar: 'bg-cyan-600',    icon: '🏛️', chip: 'bg-cyan-100 text-cyan-700' },
-  HNH_DEBT:   { bar: 'bg-rose-600',    icon: '📋', chip: 'bg-rose-100 text-rose-700' },
-  VJ_DEPOSIT: { bar: 'bg-amber-600',   icon: '🧾', chip: 'bg-amber-100 text-amber-700' },
+  CASH:       { bar: 'bg-emerald-500', icon: '💵', chip: 'bg-emerald-50 text-emerald-700' },
+  HD:         { bar: 'bg-indigo-500',  icon: '🏦', chip: 'bg-indigo-50 text-indigo-700' },
+  VCB:        { bar: 'bg-sky-500',     icon: '🏛️', chip: 'bg-sky-50 text-sky-700' },
+  HNH_DEBT:   { bar: 'bg-rose-500',    icon: '📋', chip: 'bg-rose-50 text-rose-700' },
+  VJ_DEPOSIT: { bar: 'bg-amber-500',   icon: '🧾', chip: 'bg-amber-50 text-amber-700' },
+}
+
+// Nút thao tác đầu trang — cùng kiểu (tint dịu) để đồng bộ kích thước & màu sắc.
+const ACTION_BTN_BASE =
+  'flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border ' +
+  'text-sm font-semibold text-center leading-tight transition active:scale-95'
+const ACTION_BTN = {
+  indigo: 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100',
+  sky:    'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100',
+  rose:   'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100',
 }
 
 export default function FinanceTab() {
@@ -80,27 +92,26 @@ export default function FinanceTab() {
       <div className="w-full px-3 sm:px-5 py-4 space-y-6">
 
         {/* ── Top bar ── */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="text-lg font-bold text-gray-900">Tài chính</div>
             <div className="text-xs text-gray-500">
               Quản lý các tài khoản thu/chi &amp; công nợ.
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          {/* Mobile: 3 nút chia đều 1 hàng (grid stretch → bằng kích thước).
+              Desktop: xếp hàng ngang bên phải. */}
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:gap-2">
             <button type="button" onClick={() => setShowSync(true)}
-              className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold
-                         shadow-sm hover:bg-teal-700 active:scale-95 transition">
+              className={`${ACTION_BTN_BASE} ${ACTION_BTN.indigo}`}>
               🔄 Đồng bộ sổ cái
             </button>
             <button type="button" onClick={() => setShowBilling(true)}
-              className="px-4 py-2 rounded-xl bg-amber-600 text-white text-sm font-semibold
-                         shadow-sm hover:bg-amber-700 active:scale-95 transition">
+              className={`${ACTION_BTN_BASE} ${ACTION_BTN.sky}`}>
               🧾 Phiếu báo thu
             </button>
             <button type="button" onClick={() => setShowExpense(true)}
-              className="px-4 py-2 rounded-xl bg-violet-600 text-white text-sm font-semibold
-                         shadow-sm hover:bg-violet-700 active:scale-95 transition">
+              className={`${ACTION_BTN_BASE} ${ACTION_BTN.rose}`}>
               💸 Chi
             </button>
           </div>
@@ -290,7 +301,7 @@ function LedgerSyncModal({ accounts, onCancel, onSaved }) {
           <button type="button" onClick={onCancel} disabled={busy}
             className="px-4 py-2 text-sm rounded-lg text-gray-600 hover:bg-gray-100 disabled:opacity-50">Hủy</button>
           <button type="button" onClick={submit} disabled={busy}
-            className="px-4 py-2 text-sm font-semibold rounded-lg bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50">
+            className="px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">
             {busy ? 'Đang đồng bộ…' : 'Đồng bộ'}
           </button>
         </div>
@@ -312,11 +323,11 @@ function AccountCard({ acc, onHistory, onSetInitial, virtual = false }) {
   const bal = parseAmount(acc.balance) || 0
   const negative = bal < 0
   return (
-    <div className="relative flex rounded-2xl overflow-hidden bg-white border border-gray-200 shadow-sm">
+    <div className="relative flex h-full rounded-2xl overflow-hidden bg-white border border-gray-200 shadow-sm">
       {/* Dải accent trái mảnh */}
       <div className={`w-1.5 shrink-0 ${a.bar}`} />
 
-      <div className="flex-1 min-w-0 p-4">
+      <div className="flex-1 min-w-0 p-4 flex flex-col">
         <div className="flex items-start gap-3">
           <span className={`w-10 h-10 rounded-xl flex items-center justify-center text-xl shrink-0 ${a.chip}`}>
             {a.icon}
@@ -333,7 +344,7 @@ function AccountCard({ acc, onHistory, onSetInitial, virtual = false }) {
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-auto pt-3 flex items-center gap-2">
           <button type="button" onClick={onSetInitial}
             className="flex-1 px-2 py-1.5 rounded-lg bg-gray-100 text-xs font-semibold text-gray-700
               hover:bg-gray-200 transition">

@@ -98,7 +98,8 @@ async function fetchAllBookings(filterParams, onProgress) {
     const res = await listBookings({ ...filterParams, page, size: 200 })
     const d = res.data?.data
     const content = d?.content || []
-    all.push(...content)
+    // 2026-12-09: Bỏ các booking đã bị hãng hoàn/hủy khỏi báo cáo bán vé.
+    all.push(...content.filter(b => !b.airlineRefunded))
     if (onProgress) onProgress(all.length, d?.totalElements || all.length)
     const totalPages = d?.totalPages || 1
     if (page + 1 >= totalPages) break
@@ -791,6 +792,7 @@ export function isRangeWithinToday(fromMs, toMs) {
 export function findTicketsMissingDraftInvoice(bookings) {
   const missing = []
   for (const b of bookings || []) {
+    if (b.airlineRefunded) continue   // 2026-12-09: vé đã hủy → không cần hóa đơn
     const invoices = b.invoices || []
     const tickets  = b.tickets  || []
     if (tickets.length === 0) continue

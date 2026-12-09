@@ -10,6 +10,7 @@ import PresentationModal from './PresentationModal'
 import ReconcileModal from './ReconcileModal'
 import UploadOptionsModal from './UploadOptionsModal'
 import TicketNoteModal from './TicketNoteModal'
+import QuoteFormModal from './QuoteFormModal'
 import BookingTotalsCard from './BookingTotalsCard'
 import PaymentModal from './PaymentModal'
 import InvoicePickerModal from './InvoicePickerModal'
@@ -20,8 +21,12 @@ import MobileFabCluster, { Fab } from '../common/MobileFabCluster'
 import CompanySearchSelect, { companyOptions } from '../common/CompanySearchSelect'
 import {
   listBookings, deleteBooking, totalsBookings, listCompanies,
-  listInvoicePayments, deletePayment, ensureBookingInvoice, setRefundedPaid
+  listInvoicePayments, deletePayment, ensureBookingInvoice, setRefundedPaid,
 } from '../../services/vmbApi'
+import AirlineRefundModal from './AirlineRefundModal'
+import AirlinePaidBackModal from './AirlinePaidBackModal'
+import CustomerRefundModal from './CustomerRefundModal'
+import RefundInfoModal from './RefundInfoModal'
 // 2026-11-07: dùng cho PaidReceiptsModal (xem/xoá biên nhận khi đã thanh toán)
 import ZoomablePreview from './ZoomablePreview'
 import { parseAmount, formatMoney, sumAmounts, toVnd } from '../../lib/money'
@@ -96,6 +101,11 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   const [selectedIds, setSelectedIds] = useState(() => new Set())
 
   const [form, setForm] = useState(null)
+  // 2026-12-08: modal đánh dấu hãng hoàn/hủy vé (booking).
+  const [airlineRefund, setAirlineRefund] = useState(null)
+  const [customerRefundModal, setCustomerRefundModal] = useState(null)
+  const [airlinePaidModal, setAirlinePaidModal] = useState(null)
+  const [refundInfoModal, setRefundInfoModal] = useState(null)
   // 2026-11-12: Panel mobile — 'filter' | 'sum' | null. Gom toolbar + Σ tổng
   //   vào modal, mở bằng FAB; desktop không dùng (toolbar/summary vẫn inline).
   const [mobilePanel, setMobilePanel] = useState(null)
@@ -116,6 +126,8 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   const [presentation, setPresentation] = useState(null) // booking
   const [uploadFor, setUploadFor] = useState(null) // booking
   const [exporting, setExporting] = useState(false)
+  // 2026-12-08: Modal "Tạo báo giá" (xuất PDF báo giá vé máy bay).
+  const [quoteOpen, setQuoteOpen] = useState(false)
 
   const [nowTick, setNowTick] = useState(Date.now())
   useEffect(() => {
@@ -334,6 +346,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
       USD: { subTotal: 0, issuanceFee: 0, grandTotal: 0, ticketCount: 0 },
     }
     for (const b of filteredRows) {
+      if (b.airlineRefunded) continue   // 2026-12-08: bỏ booking đã hoàn khỏi tổng
       const cur = b.currency === 'USD' ? 'USD' : 'VND'
       for (const t of (b.tickets || [])) {
         if (t.companyId !== companyId) continue
@@ -510,6 +523,9 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
     }
   }
 
+  // 2026-12-09: "HÃNG ĐÃ HOÀN" mở modal (xử lý sổ sách + upload biên bản) — xem AirlinePaidBackModal.
+  // 2026-12-09: "ĐÃ HOÀN KHÁCH" mở modal (upload ảnh bằng chứng) — xem CustomerRefundModal.
+
   /**
    * 2026-10-12: Thu tiền giờ ở cấp HÓA ĐƠN.
    *   - Booking không có invoice → warning (user phải upload hóa đơn trước)
@@ -658,6 +674,14 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
           {exporting ? '⏳ Đang xuất…' : '📄 Xuất báo cáo'}
         </button>
 
+        {/* 2026-12-08: Tạo báo giá vé máy bay → xuất PDF */}
+        <button type="button" onClick={() => setQuoteOpen(true)}
+          title="Tạo báo giá vé máy bay (PDF)"
+          className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white
+            text-sm font-semibold shadow-md shadow-amber-500/20 shrink-0 whitespace-nowrap">
+          🧾 Báo giá
+        </button>
+
         {/* 2026-11-07 (rev): icon-only, giữ title để tooltip */}
         <button type="button" onClick={() => setForm({ mode: 'create' })}
           title="Thêm booking mới"
@@ -783,6 +807,10 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
                   onEdit: () => setForm({ mode: 'edit', bookingId: b.id }),
                   onDelete: () => setConfirmDel(b),
                   onToggleRefunded: () => toggleRefunded(b),
+                  onAirlineRefund: () => setAirlineRefund(b),
+                  onToggleMoneyBack: () => setAirlinePaidModal(b),
+                  onToggleCustomerRefunded: () => setCustomerRefundModal(b),
+                  onRefundInfo: () => setRefundInfoModal(b),
                   ticketIndex,
                 }))
               )}
@@ -821,6 +849,10 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
               onEdit={() => setForm({ mode: 'edit', bookingId: b.id })}
               onDelete={() => setConfirmDel(b)}
               onToggleRefunded={() => toggleRefunded(b)}
+              onAirlineRefund={() => setAirlineRefund(b)}
+              onToggleMoneyBack={() => setAirlinePaidModal(b)}
+              onToggleCustomerRefunded={() => setCustomerRefundModal(b)}
+              onRefundInfo={() => setRefundInfoModal(b)}
               ticketIndex={ticketIndex} />
           ))
         )}
@@ -837,6 +869,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
         <Fab tone="filter" title="Bộ lọc & tìm kiếm" onClick={() => setMobilePanel('filter')}>🔍</Fab>
         <Fab tone="add" title="Thêm booking" onClick={() => setForm({ mode: 'create' })}>＋</Fab>
         <Fab tone="filter" title="Quản lý hóa đơn" onClick={onOpenInvoices}>🧾</Fab>
+        <Fab tone="export" title="Tạo báo giá (PDF)" onClick={() => setQuoteOpen(true)}>📝</Fab>
         <Fab tone="sum" title="Σ Tổng" onClick={() => setMobilePanel('sum')}>Σ</Fab>
       </MobileFabCluster>
 
@@ -905,6 +938,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
       )}
 
       {/* Modals */}
+      <QuoteFormModal open={quoteOpen} onClose={() => setQuoteOpen(false)} />
       {form && (
         <BookingFormModal
           mode={form.mode} bookingId={form.bookingId}
@@ -1021,6 +1055,37 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
             }
           }}
           onCancel={() => setConfirmDel(null)}
+        />
+      )}
+
+      {airlineRefund && (
+        <AirlineRefundModal
+          booking={airlineRefund}
+          onClose={() => setAirlineRefund(null)}
+          onSaved={() => { setAirlineRefund(null); onSavedRefresh() }}
+        />
+      )}
+
+      {airlinePaidModal && (
+        <AirlinePaidBackModal
+          booking={airlinePaidModal}
+          onClose={() => setAirlinePaidModal(null)}
+          onSaved={() => { setAirlinePaidModal(null); onSavedRefresh() }}
+        />
+      )}
+
+      {customerRefundModal && (
+        <CustomerRefundModal
+          booking={customerRefundModal}
+          onClose={() => setCustomerRefundModal(null)}
+          onSaved={() => { setCustomerRefundModal(null); onSavedRefresh() }}
+        />
+      )}
+
+      {refundInfoModal && (
+        <RefundInfoModal
+          booking={refundInfoModal}
+          onClose={() => setRefundInfoModal(null)}
         />
       )}
     </div>
@@ -1203,7 +1268,7 @@ function sumFeesCrossAsVnd(fees, bookingCurrency, exchangeRate) {
 
 function renderBookingRows(b, bIdx, {
   page, nowTick, isSelected, onToggleSelect,
-  onOpenBookingFace, onOpenTicketFace, onPresent, onReconcile, onUpload, onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded,
+  onOpenBookingFace, onOpenTicketFace, onPresent, onReconcile, onUpload, onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded, onAirlineRefund, onToggleMoneyBack, onToggleCustomerRefunded, onRefundInfo,
   ticketIndex,
 }) {
   // 2026-11-20: Thành tiền / Giá bán / Tổng booking CHỈ gộp phí CÙNG currency
@@ -1563,7 +1628,22 @@ function renderBookingRows(b, bIdx, {
                   <button type="button" onClick={onDelete}
                     title="Xóa booking"
                     className="w-7 h-7 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center">🗑</button>
+                  {/* 2026-12-08: nút Hủy vé — chỉ khi chưa hủy */}
+                  {!b.airlineRefunded && (
+                    <button type="button" onClick={onAirlineRefund}
+                      title="Hủy vé (hãng hoàn/hủy)"
+                      className="w-7 h-7 rounded-md bg-slate-50 hover:bg-slate-200 text-slate-600 flex items-center justify-center">✕</button>
+                  )}
                 </div>
+                {/* 2026-12-09: nút theo trạng thái hoàn vé — xuống dòng riêng cho khỏi tràn */}
+                {b.airlineRefunded && (
+                  <div className="flex items-center justify-end gap-1 flex-wrap">
+                    <RefundStateActions b={b} variant="desktop"
+                      onPaidBack={onToggleMoneyBack}
+                      onCustomerRefund={onToggleCustomerRefunded}
+                      onRefundInfo={onRefundInfo} />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1574,6 +1654,56 @@ function renderBookingRows(b, bIdx, {
 }
 
 // ── Sub-components ─────────────────────────────────────
+
+/**
+ * 2026-12-09: Nhóm nút theo TRẠNG THÁI hoàn vé — chỉ hiện nút của bước hiện tại
+ *   (gọn, khỏi tràn). Luồng:
+ *     đã hủy            → [✈ Hãng hoàn]
+ *     hãng đã hoàn      → [📄 Biên bản] [💸 Hoàn khách]
+ *     đã hoàn khách     → [👁 Xem thông tin]
+ *   variant='mobile' → style pill giống nút Đối chiếu/Xuất trình/Upload.
+ */
+function RefundStateActions({ b, variant = 'desktop', onPaidBack, onCustomerRefund, onRefundInfo }) {
+  if (!b.airlineRefunded) return null
+  const mobile = variant === 'mobile'
+  const base = mobile
+    ? 'text-[11px] px-2 py-1 rounded-md font-semibold inline-flex items-center gap-1 flex-1 justify-center'
+    : 'h-7 px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1'
+
+  if (b.customerRefunded) {
+    return (
+      <button type="button" onClick={() => onRefundInfo(b)}
+        title="Xem thông tin hoàn vé (biên bản + bằng chứng đã hoàn khách)"
+        className={`${base} bg-emerald-100 text-emerald-700 hover:bg-emerald-200`}>
+        👁 Xem thông tin
+      </button>
+    )
+  }
+  if (b.refundMoneyBack) {
+    return (
+      <>
+        <button type="button" onClick={() => onRefundInfo(b)}
+          title="Xem biên bản hãng hoàn"
+          className={`${base} bg-violet-100 text-violet-700 hover:bg-violet-200`}>
+          📄 Biên bản
+        </button>
+        <button type="button" onClick={() => onCustomerRefund(b)}
+          title="Hoàn tiền cho khách + upload bằng chứng chuyển khoản"
+          className={`${base} bg-amber-100 text-amber-700 hover:bg-amber-200`}>
+          💸 Hoàn khách
+        </button>
+      </>
+    )
+  }
+  // đã hủy, hãng chưa hoàn
+  return (
+    <button type="button" onClick={() => onPaidBack(b)}
+      title="Đánh dấu hãng đã hoàn (xử lý sổ sách + biên bản)"
+      className={`${base} bg-sky-100 text-sky-700 hover:bg-sky-200`}>
+      ✈ Hãng hoàn
+    </button>
+  )
+}
 
 function CompanyLabel({ short, full }) {
   if (!full && !short) {
@@ -1981,7 +2111,7 @@ function MobileInvoiceLine({ booking, inv, index, onPay }) {
 function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
   onOpenBookingFace, onOpenTicketFace,
   onPresent, onUpload,
-  onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded, ticketIndex, onReconcile }) {
+  onInvoice, onNote, onPay, onEdit, onDelete, onToggleRefunded, onAirlineRefund, onToggleMoneyBack, onToggleCustomerRefunded, onRefundInfo, ticketIndex, onReconcile }) {
   // 2026-11-24: Link cấp vé (mobile) — nhãn vé chủ dùng chung hóa đơn.
   const ticketShareLabel = (t) => {
     const ids = Array.isArray(t.linkedTicketIds) ? t.linkedTicketIds : []
@@ -2077,6 +2207,12 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
         </div>
         <button onClick={onEdit} className="text-gray-500 hover:text-gray-800 w-7 h-7 rounded-md hover:bg-gray-100 shrink-0">✎</button>
         <button onClick={onDelete} className="text-gray-500 hover:text-rose-600 w-7 h-7 rounded-md hover:bg-rose-50 shrink-0">🗑</button>
+        {/* 2026-12-08: nút Hủy vé — chỉ khi chưa hủy. Khi đã hủy, nút trạng thái
+            hoàn vé nằm ở footer (đồng bộ style với Đối chiếu/Xuất trình/Upload). */}
+        {!b.airlineRefunded && (
+          <button onClick={onAirlineRefund} title="Hủy vé (hãng hoàn/hủy)"
+            className="text-slate-500 hover:text-slate-800 w-7 h-7 rounded-md hover:bg-slate-100 shrink-0">✕</button>
+        )}
       </div>
 
       {/* Thời gian xuất vé (badge) */}
@@ -2193,6 +2329,16 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
           </button>
         </div>
       </div>
+
+      {/* 2026-12-09: hàng nút theo trạng thái hoàn vé (style đồng bộ Đối chiếu/…) */}
+      {b.airlineRefunded && (
+        <div className="mt-2 flex items-center gap-2">
+          <RefundStateActions b={b} variant="mobile"
+            onPaidBack={onToggleMoneyBack}
+            onCustomerRefund={onToggleCustomerRefunded}
+            onRefundInfo={onRefundInfo} />
+        </div>
+      )}
     </div>
   )
 }

@@ -43,6 +43,76 @@ export const deleteBooking = (id) =>
 export const setRefundedPaid = (id, refundedPaid) =>
   api.patch(`/api/tools/vmb/bookings/${id}/refunded-paid`, { refundedPaid })
 
+// ── 2026-12-08: Hủy vé (hãng hoàn/hủy — khác booking kind=REFUND) ───
+// Hủy vé: chỉ đánh dấu đã hủy (note tùy chọn). Biên bản upload ở bước "Hãng đã hoàn".
+// Sổ sách xử lý ở bước "Hãng đã hoàn" (trừ HNH cùng ngày → tự xử lý lúc hủy).
+export const markAirlineRefund = (id, { note = '' } = {}) => {
+  const fd = new FormData()
+  if (note) fd.append('note', note)
+  return api.post(`/api/tools/vmb/bookings/${id}/airline-refund`, fd, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+// "Hãng đã hoàn" — THAO TÁC 1 CHIỀU: bắt buộc biên bản (≥1, nhiều file), đã lưu thì
+//   không sửa lại. Xử lý sổ sách (ký quỹ VJ / công nợ HNH + trừ tiền khách).
+export const setRefundMoneyBack = (id, { records = [] } = {}) => {
+  const fd = new FormData()
+  for (const f of records || []) fd.append('records', f)
+  return api.post(`/api/tools/vmb/bookings/${id}/airline-refund/money-back`, fd, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+// "Đã hoàn khách" — THAO TÁC 1 CHIỀU: bắt buộc ảnh bằng chứng (≥1, nhiều file), đã lưu
+//   thì không sửa lại. Thuần đánh dấu (không đụng sổ sách).
+export const setCustomerRefunded = (id, { proofs = [] } = {}) => {
+  const fd = new FormData()
+  for (const f of proofs || []) fd.append('proofs', f)
+  return api.post(`/api/tools/vmb/bookings/${id}/airline-refund/customer-refunded`, fd, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+// ── BÁO GIÁ (Tạo báo giá PDF) ────────────────────────────────
+//
+// payload = { recipientName, companyName, fileShortName, bookings: [
+//   { carrier, route, travelDate, price, conditions, imageIndex } ] }
+// images  = File[] (theo thứ tự; booking.imageIndex trỏ vào mảng này)
+//
+// Trả về { blob, filename } — filename do BE tính sẵn, đọc từ Content-Disposition.
+export const createQuotePdf = async (payload, images = []) => {
+  const fd = new FormData()
+  fd.append('payload', JSON.stringify(payload))
+  for (const f of images) {
+    if (f instanceof File) fd.append('images', f)
+  }
+  const res = await api.post('/api/tools/vmb/quotes/pdf', fd, {
+    responseType: 'blob',
+    timeout: 2 * 60 * 1000,
+  })
+
+  // BE trả JSON (ApiResponse.error) khi lỗi nghiệp vụ → đọc message rồi ném.
+  const type = res.data?.type || ''
+  if (type.includes('json')) {
+    let msg = 'Tạo báo giá thất bại'
+    try { const b = JSON.parse(await res.data.text()); msg = b.message || msg } catch { /* ignore */ }
+    throw new Error(msg)
+  }
+
+  const cd = res.headers['content-disposition'] || res.headers['Content-Disposition'] || ''
+  return { blob: res.data, filename: parseFilename(cd) || `Bao_gia_${Date.now()}.pdf` }
+}
+
+// Đọc tên file từ Content-Disposition (ưu tiên filename* RFC5987 UTF-8).
+function parseFilename(cd) {
+  if (!cd) return ''
+  const star = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)
+  if (star) { try { return decodeURIComponent(star[1].trim()) } catch { return star[1].trim() } }
+  const plain = cd.match(/filename\s*=\s*"?([^";]+)"?/i)
+  return plain ? plain[1].trim() : ''
+}
+
 // ── MẶT VÉ (Ticket face — 2 scope) ─────────────────────────
 
 export const uploadBookingFace = (bookingId, file) => {
