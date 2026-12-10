@@ -105,6 +105,12 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
   const [toCreated, setToCreated] = useState('')
   const [fromIssued, setFromIssued] = useState('')
   const [toIssued, setToIssued] = useState('')
+  // 2026-12-10: Filter theo trạng thái phát hành.
+  //   'ALL'       → tất cả
+  //   'NO_DRAFT'  → chưa đẩy nháp lên VinVoice (DRAFT_UNPAID + DRAFT_PAID)
+  //   'PENDING'   → đã đẩy nháp, chờ kế toán ký (PENDING_PUSHED)
+  //   'ISSUED'    → đã phát hành (ISSUED_UNPAID + ISSUED_PAID)
+  const [statusFilter, setStatusFilter] = useState('ALL')
 
   const [preview, setPreview] = useState(null)
   const [draft, setDraft] = useState(null)
@@ -186,7 +192,7 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) loadMore()
   }
 
-  const filterActive = !!(q || fromIssued || toIssued)
+  const filterActive = !!(q || fromIssued || toIssued || statusFilter !== 'ALL')
   useEffect(() => {
     if (filterActive && !loading && !loadingMore && page < totalPages - 1) loadMore()
   }, [filterActive, loading, loadingMore, page, totalPages, loadMore])
@@ -339,9 +345,16 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
       if (!matchSearch(r, q)) return false
       if (fi && (!r.issuedAt || r.issuedAt < fi)) return false
       if (ti && (!r.issuedAt || r.issuedAt > ti)) return false
+      // 2026-12-10: filter theo trạng thái phát hành — dùng cùng logic rowState().
+      if (statusFilter !== 'ALL') {
+        const st = rowState(r)
+        if (statusFilter === 'NO_DRAFT' && st !== 'DRAFT_UNPAID' && st !== 'DRAFT_PAID') return false
+        if (statusFilter === 'PENDING' && st !== 'PENDING_PUSHED') return false
+        if (statusFilter === 'ISSUED' && st !== 'ISSUED_UNPAID' && st !== 'ISSUED_PAID') return false
+      }
       return true
     })
-  }, [rows, q, fromIssued, toIssued])
+  }, [rows, q, fromIssued, toIssued, statusFilter])
 
   const btnBase = 'px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap flex items-center justify-center gap-1.5 flex-1 lg:flex-none'
 
@@ -382,6 +395,9 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
             onChange={({ from, to }) => { setFromIssued(from); setToIssued(to) }}
             placeholder="Ngày phát hành HĐ" />
         </div>
+
+        {/* 2026-12-10: Filter theo trạng thái phát hành — segmented pills. */}
+        <StatusFilterBar value={statusFilter} onChange={setStatusFilter} />
       </div>
 
       {/* Header cột (desktop) */}
@@ -612,5 +628,40 @@ function InvoiceDetailBlock({ draft }) {
         </table>
       </div>
     </div>
+  )
+}
+
+// ═════════════════════════════════════════════════════════════════
+//  2026-12-10: StatusFilterBar — MỘT nút toggle, click để cycle qua
+//  4 trạng thái theo đúng thứ tự:
+//    Tất cả → Chưa tạo HĐ nháp → Đang chờ phát hành → Đã phát hành → Tất cả
+//  Dùng chung palette với rowState() + STATE_STYLES cho nhất quán.
+// ═════════════════════════════════════════════════════════════════
+const STATUS_CYCLE = ['ALL', 'NO_DRAFT', 'PENDING', 'ISSUED']
+
+const STATUS_META = {
+  ALL:      { label: 'Tất cả',             icon: '🗂',  cls: 'bg-gray-900 text-white border-gray-900 hover:bg-gray-800' },
+  NO_DRAFT: { label: 'Chưa tạo HĐ nháp',   icon: '📝',  cls: 'bg-slate-600 text-white border-slate-600 hover:bg-slate-700' },
+  PENDING:  { label: 'Đang chờ phát hành', icon: '⏳',  cls: 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700' },
+  ISSUED:   { label: 'Đã phát hành',       icon: '✅', cls: 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700' },
+}
+
+function StatusFilterBar({ value, onChange }) {
+  const meta = STATUS_META[value] || STATUS_META.ALL
+  const next = () => {
+    const i = STATUS_CYCLE.indexOf(value)
+    const n = STATUS_CYCLE[(i < 0 ? 0 : i + 1) % STATUS_CYCLE.length]
+    onChange(n)
+  }
+  return (
+    <button
+      type="button"
+      onClick={next}
+      title="Bấm để chuyển bộ lọc trạng thái"
+      className={`self-start inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[12px] font-semibold whitespace-nowrap transition-colors shadow-sm ${meta.cls}`}>
+      <span className="text-sm leading-none">{meta.icon}</span>
+      <span>{meta.label}</span>
+      <span className="opacity-70 text-[11px]">↻</span>
+    </button>
   )
 }
