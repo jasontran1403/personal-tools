@@ -646,7 +646,10 @@ const STATUS_CYCLE = ['ALL', 'NO_DRAFT', 'PENDING', 'ISSUED']
 const STATUS_META = {
   ALL: {
     label: 'Tất cả', short: 'Tất cả', icon: '🗂',
-    cls: 'bg-gradient-to-r from-gray-800 to-gray-900 text-white border-gray-900 hover:from-gray-700 hover:to-gray-800 ring-gray-900/20',
+    // 2026-12-10: Đổi từ gray-800/900 tối thui sang indigo→violet tươi hơn
+    //   để nổi trên nền trắng (light mode). Dark mode vẫn đẹp vì indigo
+    //   bão hòa sẵn, không bị chìm.
+    cls: 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white border-indigo-500 hover:from-indigo-600 hover:to-violet-600 ring-indigo-500/25',
   },
   NO_DRAFT: {
     label: 'Chưa tạo HĐ nháp', short: 'Chưa tạo', icon: '📝',
