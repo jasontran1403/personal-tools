@@ -382,10 +382,16 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
 
       {/* Toolbar lọc */}
       <div className="shrink-0 flex flex-col gap-2 mb-2">
-        {!lockFilter && (
-          <input defaultValue={q} onChange={e => onSearch(e.target.value)}
-            placeholder="Tìm số hóa đơn, tên khách, số tiền…"
-            className="w-full px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none" />
+        {/* 2026-12-10: Input tìm + nút filter trạng thái cùng hàng, tỉ lệ 7:3 */}
+        {!lockFilter ? (
+          <div className="grid grid-cols-10 gap-2">
+            <input defaultValue={q} onChange={e => onSearch(e.target.value)}
+              placeholder="Tìm số hóa đơn, tên khách, số tiền…"
+              className="col-span-7 min-w-0 px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none" />
+            <StatusFilterBar value={statusFilter} onChange={setStatusFilter} className="col-span-3" />
+          </div>
+        ) : (
+          <StatusFilterBar value={statusFilter} onChange={setStatusFilter} />
         )}
         <div className="grid grid-cols-2 gap-2">
           <DateRangePicker compact value={{ from: fromCreated, to: toCreated }}
@@ -395,9 +401,6 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
             onChange={({ from, to }) => { setFromIssued(from); setToIssued(to) }}
             placeholder="Ngày phát hành HĐ" />
         </div>
-
-        {/* 2026-12-10: Filter theo trạng thái phát hành — segmented pills. */}
-        <StatusFilterBar value={statusFilter} onChange={setStatusFilter} />
       </div>
 
       {/* Header cột (desktop) */}
@@ -636,17 +639,30 @@ function InvoiceDetailBlock({ draft }) {
 //  4 trạng thái theo đúng thứ tự:
 //    Tất cả → Chưa tạo HĐ nháp → Đang chờ phát hành → Đã phát hành → Tất cả
 //  Dùng chung palette với rowState() + STATE_STYLES cho nhất quán.
+//  Layout: cùng hàng input tìm kiếm, chiếm 30% width (col-span-3/10).
 // ═════════════════════════════════════════════════════════════════
 const STATUS_CYCLE = ['ALL', 'NO_DRAFT', 'PENDING', 'ISSUED']
 
 const STATUS_META = {
-  ALL:      { label: 'Tất cả',             icon: '🗂',  cls: 'bg-gray-900 text-white border-gray-900 hover:bg-gray-800' },
-  NO_DRAFT: { label: 'Chưa tạo HĐ nháp',   icon: '📝',  cls: 'bg-slate-600 text-white border-slate-600 hover:bg-slate-700' },
-  PENDING:  { label: 'Đang chờ phát hành', icon: '⏳',  cls: 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700' },
-  ISSUED:   { label: 'Đã phát hành',       icon: '✅', cls: 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700' },
+  ALL: {
+    label: 'Tất cả', short: 'Tất cả', icon: '🗂',
+    cls: 'bg-gradient-to-r from-gray-800 to-gray-900 text-white border-gray-900 hover:from-gray-700 hover:to-gray-800 ring-gray-900/20',
+  },
+  NO_DRAFT: {
+    label: 'Chưa tạo HĐ nháp', short: 'Chưa tạo', icon: '📝',
+    cls: 'bg-gradient-to-r from-slate-500 to-slate-600 text-white border-slate-600 hover:from-slate-600 hover:to-slate-700 ring-slate-500/25',
+  },
+  PENDING: {
+    label: 'Đang chờ phát hành', short: 'Chờ PH', icon: '⏳',
+    cls: 'bg-gradient-to-r from-blue-500 to-blue-600 text-white border-blue-600 hover:from-blue-600 hover:to-blue-700 ring-blue-500/25',
+  },
+  ISSUED: {
+    label: 'Đã phát hành', short: 'Đã PH', icon: '✅',
+    cls: 'bg-gradient-to-r from-emerald-500 to-emerald-600 text-white border-emerald-600 hover:from-emerald-600 hover:to-emerald-700 ring-emerald-500/25',
+  },
 }
 
-function StatusFilterBar({ value, onChange }) {
+function StatusFilterBar({ value, onChange, className = '' }) {
   const meta = STATUS_META[value] || STATUS_META.ALL
   const next = () => {
     const i = STATUS_CYCLE.indexOf(value)
@@ -657,11 +673,17 @@ function StatusFilterBar({ value, onChange }) {
     <button
       type="button"
       onClick={next}
-      title="Bấm để chuyển bộ lọc trạng thái"
-      className={`self-start inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[12px] font-semibold whitespace-nowrap transition-colors shadow-sm ${meta.cls}`}>
-      <span className="text-sm leading-none">{meta.icon}</span>
-      <span>{meta.label}</span>
-      <span className="opacity-70 text-[11px]">↻</span>
+      title={`Bộ lọc: ${meta.label} — bấm để đổi`}
+      className={`group w-full min-w-0 h-full inline-flex items-center justify-between gap-1.5 px-3 py-2 rounded-lg border text-[12px] font-semibold whitespace-nowrap transition-all shadow-sm hover:shadow ring-1 ${meta.cls} ${className}`}>
+      <span className="flex items-center gap-1.5 min-w-0 flex-1">
+        <span className="text-sm leading-none shrink-0">{meta.icon}</span>
+        {/* Label dài trên desktop, rút gọn trên mobile để vừa 30% width */}
+        <span className="truncate hidden sm:inline">{meta.label}</span>
+        <span className="truncate sm:hidden">{meta.short}</span>
+      </span>
+      <span className="shrink-0 w-5 h-5 rounded-full bg-white/20 flex items-center justify-center text-[11px] opacity-90 group-hover:bg-white/30 group-hover:rotate-180 transition-all duration-300">
+        ↻
+      </span>
     </button>
   )
 }
