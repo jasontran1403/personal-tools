@@ -71,10 +71,14 @@ function matchSearch(row, raw) {
 }
 
 // ── Trạng thái hóa đơn → tén định danh + màu kiểu ───────────────────────────
+// 2026-12-10: Thêm PENDING_PUSHED — đã đẩy nháp lên VinVoice nhưng kế toán
+//   chưa ký phát hành. Dòng đổi bg xanh dương + nút "Kiểm tra" ngay trên dòng
+//   (thay vì phải mở HĐ Nháp → bấm Kiểm tra trong modal như trước).
 function rowState(row) {
   const issued = row.status === 'ISSUED' || row.status === 'ADJUSTED' || !!row.issuedUrl
   if (issued && row.paid) return 'ISSUED_PAID'
   if (issued && !row.paid) return 'ISSUED_UNPAID'
+  if (!issued && row.pendingPushed) return 'PENDING_PUSHED'
   if (!issued && row.paid) return 'DRAFT_PAID'
   return 'DRAFT_UNPAID'
 }
@@ -82,6 +86,7 @@ function rowState(row) {
 const STATE_STYLES = {
   DRAFT_UNPAID: { bg: 'bg-slate-50', bar: 'bg-slate-300', label: 'Nháp • chưa thu', pill: 'bg-slate-100 text-slate-600' },
   DRAFT_PAID: { bg: 'bg-amber-50', bar: 'bg-amber-400', label: 'Nháp • đã thu', pill: 'bg-amber-100 text-amber-700' },
+  PENDING_PUSHED: { bg: 'bg-blue-50', bar: 'bg-blue-400', label: 'Chờ phát hành', pill: 'bg-blue-100 text-blue-700' },
   ISSUED_UNPAID: { bg: 'bg-sky-50', bar: 'bg-sky-400', label: 'Đã phát hành • chưa thu', pill: 'bg-sky-100 text-sky-700' },
   ISSUED_PAID: { bg: 'bg-emerald-50', bar: 'bg-emerald-500', label: 'Đã phát hành • đã thu', pill: 'bg-emerald-100 text-emerald-700' },
 }
@@ -104,6 +109,9 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
   const [preview, setPreview] = useState(null)
   const [draft, setDraft] = useState(null)
   const [creatingPending, setCreatingPending] = useState(false)
+  // 2026-12-10: key của dòng đang bấm "Kiểm tra" inline (nút trên row,
+  //   không mở modal) — dùng để disable nút & show spinner trên đúng dòng đó.
+  const [checkingKey, setCheckingKey] = useState(null)
 
   // ── Expand state: { [rowKey]: { loading, data, error } } ──
   const [expanded, setExpanded] = useState({})
@@ -234,6 +242,36 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
       toast.error(e?.response?.data?.message || e.message || 'Không đẩy được hóa đơn')
     } finally {
       setCreatingPending(false)
+    }
+  }
+
+  // 2026-12-10: Kiểm tra inline từ nút "Kiểm tra" trên dòng — KHÔNG mở modal.
+  //   - Nếu ISSUED: toast + reload list → dòng tự chuyển sang trạng thái
+  //     "Đã phát hành", hiện số HĐ, nút đổi thành "Xem hóa đơn".
+  //   - Nếu PENDING (kế toán chưa ký): chỉ toast, giữ nguyên dòng.
+  const onCheckPendingInline = async (row) => {
+    if (!row?.bookingId) return
+    const key = `${row.kind}-${row.bookingId}-${row.anchorTicketId ?? ''}`
+    setCheckingKey(key)
+    try {
+      const res = await checkPendingInvoice(row.bookingId, row.kind || 'BOOKING', row.anchorTicketId ?? null)
+      const env = res?.data
+      if (env && typeof env.code === 'number' && !(env.code >= 900 && env.code < 1000)) {
+        throw new Error(env.message || 'Không kiểm tra được hóa đơn')
+      }
+      const d = env?.data || {}
+      if (d.mode === 'ISSUED') {
+        toast.success(`Đã phát hành — số HĐ ${d.invoiceNo || ''}`, { icon: '✅', duration: 5000 })
+        await load()
+      } else if (d.mode === 'PENDING') {
+        toast('Hóa đơn vẫn chưa được phát hành.', { icon: '⏳' })
+      } else {
+        toast.error(d.error || 'Không kiểm tra được hóa đơn')
+      }
+    } catch (e) {
+      toast.error(e?.response?.data?.message || e.message || 'Không kiểm tra được hóa đơn')
+    } finally {
+      setCheckingKey(null)
     }
   }
 
@@ -439,6 +477,16 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
                         <button type="button" onClick={() => openView(row)}
                           className={`${btnBase} border border-emerald-300 bg-emerald-100 text-emerald-800 hover:bg-emerald-200`}>
                           <span>📄</span> Xem hóa đơn
+                        </button>
+                      ) : row.pendingPushed ? (
+                        // 2026-12-10: Đã đẩy nháp → nút Kiểm tra ngay trên dòng,
+                        //   không mở modal. Nếu đã phát hành thì list sẽ reload
+                        //   và nút này tự chuyển thành "Xem hóa đơn".
+                        <button type="button"
+                          onClick={() => onCheckPendingInline(row)}
+                          disabled={checkingKey === key}
+                          className={`${btnBase} border border-blue-300 bg-blue-100 text-blue-800 hover:bg-blue-200 disabled:opacity-60 disabled:cursor-not-allowed`}>
+                          <span>🔎</span> {checkingKey === key ? 'Đang kiểm tra…' : 'Kiểm tra'}
                         </button>
                       ) : (
                         <button type="button" onClick={() => openView(row)}
