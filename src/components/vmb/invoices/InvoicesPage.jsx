@@ -296,6 +296,8 @@ export default function InvoicesPage({ onBack, refreshSignal, lockFilter, backLa
   const shown = useMemo(() => {
     const fi = dayStart(fromIssued), ti = dayEnd(toIssued)
     return rows.filter(r => {
+      // 2026-12-10: Việc ẩn booking hủy toàn bộ (nháp rỗng) xử lý ở BE
+      //   (VmbInvoiceQueryService.keepRow) — hóa đơn đã phát hành vẫn giữ theo luật.
       if (!matchSearch(r, q)) return false
       if (fi && (!r.issuedAt || r.issuedAt < fi)) return false
       if (ti && (!r.issuedAt || r.issuedAt > ti)) return false

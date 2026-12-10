@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
 import Modal from '../common/Modal'
 import { markAirlineRefund } from '../../services/vmbApi'
+import { formatMoney, parseAmount } from '../../lib/money'
 
 /**
  * ── HỦY VÉ (hãng hoàn/hủy, vd delay) ────────────────────────────────────────
@@ -27,14 +28,30 @@ export default function AirlineRefundModal({ booking: b, onClose, onSaved }) {
   }, [b])
   const sameDayHnh = !isVj && issuedToday
 
+  // 2026-12-09: Hủy LẺ từng vé. Chỉ cho chọn vé CHƯA hủy. Mặc định chọn TẤT CẢ.
+  const cancelableTickets = useMemo(
+    () => (b?.tickets || []).filter(t => !t.airlineRefunded),
+    [b]
+  )
+  const [selectedIds, setSelectedIds] = useState(() => new Set(cancelableTickets.map(t => t.id)))
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
 
+  const toggle = (tid) => setSelectedIds(prev => {
+    const next = new Set(prev)
+    if (next.has(tid)) next.delete(tid); else next.add(tid)
+    return next
+  })
+  const allSel = cancelableTickets.length > 0 && cancelableTickets.every(t => selectedIds.has(t.id))
+  const toggleAll = () => setSelectedIds(allSel ? new Set() : new Set(cancelableTickets.map(t => t.id)))
+
   const submit = async () => {
+    const ids = cancelableTickets.filter(t => selectedIds.has(t.id)).map(t => t.id)
+    if (ids.length === 0) return toast.error('Chọn ít nhất 1 vé để hủy.')
     setBusy(true)
     const tid = toast.loading('Đang đánh dấu hủy vé…')
     try {
-      await markAirlineRefund(b.id, { note: note.trim() })
+      await markAirlineRefund(b.id, { ticketIds: ids, note: note.trim() })
       toast.success('Đã đánh dấu hủy vé', { id: tid })
       onSaved?.()
     } catch (e) {
@@ -95,6 +112,38 @@ export default function AirlineRefundModal({ booking: b, onClose, onSaved }) {
         )}
         <li>Biên bản sẽ upload ở bước <b>“Hãng đã hoàn”</b> (bắt buộc).</li>
       </ul>
+
+      {/* 2026-12-09: Chọn vé cần hủy (mặc định chọn tất cả) */}
+      <div className="mb-3">
+        <div className="flex items-center justify-between mb-1">
+          <label className={lblCls + ' mb-0'}>Chọn vé cần hủy</label>
+          <button type="button" onClick={toggleAll}
+            className="text-xs font-semibold text-blue-600 hover:underline">
+            {allSel ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+          </button>
+        </div>
+        <div className="rounded-lg border border-gray-200 divide-y divide-gray-100 max-h-60 overflow-auto">
+          {cancelableTickets.length === 0 ? (
+            <div className="px-3 py-3 text-sm text-gray-400 italic">Không còn vé nào để hủy.</div>
+          ) : cancelableTickets.map(t => (
+            <label key={t.id} className="flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-gray-50">
+              <input type="checkbox" checked={selectedIds.has(t.id)}
+                onChange={() => toggle(t.id)} className="rounded" />
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium text-gray-900 truncate">{t.passengerName || '—'}</div>
+                <div className="font-mono text-[10px] text-gray-500 truncate">{t.ticketNumber || '(chưa có số vé)'}</div>
+              </div>
+              <div className="font-mono text-xs font-semibold text-gray-700 shrink-0">
+                {formatMoney(parseAmount(t.basePrice) || 0, b.currency, { withUnit: true })}
+              </div>
+            </label>
+          ))}
+        </div>
+        <div className="mt-1 text-[11px] text-gray-500">
+          Đã chọn <b>{cancelableTickets.filter(t => selectedIds.has(t.id)).length}</b>/{cancelableTickets.length} vé.
+          Vé không chọn vẫn bay bình thường.
+        </div>
+      </div>
 
       {/* Ghi chú */}
       <div>

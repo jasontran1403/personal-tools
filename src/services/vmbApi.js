@@ -46,8 +46,10 @@ export const setRefundedPaid = (id, refundedPaid) =>
 // ── 2026-12-08: Hủy vé (hãng hoàn/hủy — khác booking kind=REFUND) ───
 // Hủy vé: chỉ đánh dấu đã hủy (note tùy chọn). Biên bản upload ở bước "Hãng đã hoàn".
 // Sổ sách xử lý ở bước "Hãng đã hoàn" (trừ HNH cùng ngày → tự xử lý lúc hủy).
-export const markAirlineRefund = (id, { note = '' } = {}) => {
+// 2026-12-09: hủy LẺ từng vé — ticketIds = danh sách vé cần hủy (rỗng = tất cả).
+export const markAirlineRefund = (id, { ticketIds = [], note = '' } = {}) => {
   const fd = new FormData()
+  for (const tid of ticketIds || []) fd.append('ticketIds', tid)
   if (note) fd.append('note', note)
   return api.post(`/api/tools/vmb/bookings/${id}/airline-refund`, fd, {
     headers: { 'Content-Type': 'multipart/form-data' },

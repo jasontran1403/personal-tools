@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import Modal from '../common/Modal'
 import { vmbFileUrl } from '../../services/api'
+import { parseAmount } from '../../lib/money'
 import VmbFilePreviewModal from './VmbFilePreviewModal'
 
 /**
@@ -19,6 +20,9 @@ export default function RefundInfoModal({ booking: b, onClose }) {
   const isImg = (u) => /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(u || '')
   const proofs = b?.refundProofUrls || []
   const nameOf = (u) => (u || '').split('/').pop()
+  // 2026-12-09: Vé CHƯA thu tiền khách → không có bước "Đã hoàn khách".
+  //   Bước này chỉ dành cho booking đã thu tiền (cần hoàn lại phần đã thu).
+  const needsCustomerRefund = (parseAmount(b?.paidAmount) || 0) > 0.5 || !!b?.customerRefunded
 
   const fmtDate = (ms) => {
     if (!ms) return ''
@@ -58,8 +62,12 @@ export default function RefundInfoModal({ booking: b, onClose }) {
         <Step done={!!b.airlineRefunded} label="Đã hủy" />
         <span className="text-gray-300">›</span>
         <Step done={!!b.refundMoneyBack} label="Hãng đã hoàn" />
-        <span className="text-gray-300">›</span>
-        <Step done={!!b.customerRefunded} label="Đã hoàn khách" />
+        {needsCustomerRefund && (
+          <>
+            <span className="text-gray-300">›</span>
+            <Step done={!!b.customerRefunded} label="Đã hoàn khách" />
+          </>
+        )}
       </div>
 
       {/* Ghi chú */}
@@ -92,7 +100,8 @@ export default function RefundInfoModal({ booking: b, onClose }) {
         )}
       </div>
 
-      {/* Bằng chứng đã hoàn khách */}
+      {/* Bằng chứng đã hoàn khách — chỉ khi vé đã thu tiền (cần hoàn khách) */}
+      {needsCustomerRefund && (
       <div>
         <div className="text-xs font-semibold text-gray-600 mb-1">Bằng chứng đã chuyển tiền cho khách</div>
         {proofs.length > 0 ? (
@@ -109,6 +118,7 @@ export default function RefundInfoModal({ booking: b, onClose }) {
           <div className="text-sm text-gray-400 italic">Chưa có ảnh bằng chứng.</div>
         )}
       </div>
+      )}
     </Modal>
 
     <VmbFilePreviewModal

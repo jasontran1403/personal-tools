@@ -375,12 +375,14 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   }, [companyId, filteredRows, totals])
 
   useEffect(() => {
+    // 2026-12-09: Chỉ giữ lại id còn hiển thị VÀ còn chọn được (bỏ PAID / đã hủy).
     setSelectedIds(prev => {
-      const valid = new Set(filteredRows.map(r => r.id))
+      const valid = new Set(filteredRows.filter(isSelectable).map(r => r.id))
       const next = new Set()
       for (const id of prev) if (valid.has(id)) next.add(id)
       return next
     })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filteredRows])
 
   const qTimer = useRef(null)
@@ -392,10 +394,12 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
 
   // 2026-10-10: Chặn chọn booking đã PAID (không có gì để thu nữa).
   const isPaidBooking = (b) => (b?.paymentStatus === 'PAID')
+  // 2026-12-09: Không cho chọn booking đã PAID hoặc đã HỦY (airlineRefunded).
+  const isSelectable = (b) => !isPaidBooking(b) && !b?.airlineRefunded
 
   const toggleSelect = (id) => {
     const b = filteredRows.find(r => r.id === id)
-    if (b && isPaidBooking(b)) return // bỏ qua — booking đã thanh toán xong
+    if (b && !isSelectable(b)) return // bỏ qua — đã thanh toán xong hoặc đã hủy
     setSelectedIds(prev => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id); else next.add(id)
@@ -403,8 +407,8 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
     })
   }
   const toggleAllOnPage = () => {
-    // Chỉ áp lên các booking CHƯA PAID (bỏ qua đã thanh toán).
-    const selectable = filteredRows.filter(r => !isPaidBooking(r))
+    // Chỉ áp lên booking còn thu được (bỏ qua đã thanh toán đủ / đã hủy).
+    const selectable = filteredRows.filter(isSelectable)
     setSelectedIds(prev => {
       const allSelected = selectable.length > 0 && selectable.every(r => prev.has(r.id))
       const next = new Set(prev)
@@ -415,9 +419,9 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
   }
   const clearSelection = () => setSelectedIds(new Set())
 
-  // 2026-10-10: Lọc bỏ booking PAID khỏi danh sách batch (phòng khi state cũ còn id của booking vừa đổi).
+  // 2026-10-10: Lọc bỏ booking PAID / đã hủy khỏi danh sách batch (phòng state cũ còn id).
   const selectedBookings = useMemo(
-    () => filteredRows.filter(r => selectedIds.has(r.id) && r.paymentStatus !== 'PAID'),
+    () => filteredRows.filter(r => selectedIds.has(r.id) && isSelectable(r)),
     [filteredRows, selectedIds]
   )
 
@@ -759,7 +763,7 @@ export default function TicketsTab({ onOpenInvoices, fabHidden, refreshSignal } 
               <tr>
                 <Th center>
                   {(() => {
-                    const selectable = filteredRows.filter(r => !isPaidBooking(r))
+                    const selectable = filteredRows.filter(isSelectable)
                     const allSel = selectable.length > 0 && selectable.every(r => selectedIds.has(r.id))
                     return <input type="checkbox"
                       checked={allSel}
@@ -1327,8 +1331,15 @@ function renderBookingRows(b, bIdx, {
     && (b.tickets || []).every(t => ticketLinkMap.has(t.id))
     && new Set([...ticketLinkMap.values()]).size === 1
   const bookingLevelLinkCode = allLinked ? [...ticketLinkMap.values()][0] : null
+  // 2026-12-09: done = CẢ booking hoàn xong (mọi vé hủy + terminal) → gọn nút,
+  //   ẩn thanh toán. bookingAllRef = mọi vé đã hủy → gạch tổng + ẩn đếm ngược.
+  const done = isBookingFullyDone(b)
+  const bookingAllRef = !!b.airlineRefunded
+  const paidAny = refundPaidAny(b)
 
   return sortedTickets.map((t, tIdx) => {
+    // 2026-12-09: vé này có bị hủy không → gạch ngang riêng vé (hủy lẻ).
+    const tStrike = !!t.airlineRefunded
     // ── 2026-10-09: BỎ tint theo currency ──
     //   Trước đây USD tint sky-50, nhưng mỗi dòng vẫn in rõ đơn vị
     //   (VND/USD) ở cột giá nên tint thừa + nhiễu khi nhiều booking USD
@@ -1353,22 +1364,24 @@ function renderBookingRows(b, bIdx, {
 
     return (
       <tr key={t.id}
-        className={`${rowBg} ${cardBorder} hover:bg-blue-50/40 transition-colors align-middle`}>
+        className={`${rowBg} ${cardBorder} hover:bg-blue-50/40 transition-colors align-middle ${tStrike ? 'opacity-70' : ''}`}>
         {firstRow && (
           <td className="px-2 py-2 text-center align-middle" rowSpan={N}>
-            {/* 2026-10-10: Booking đã PAID không được chọn để thu batch. */}
+            {/* 2026-10-10: Booking đã PAID / 2026-12-09: đã hủy → không chọn để thu batch. */}
             <input type="checkbox"
               checked={isSelected}
-              disabled={b.paymentStatus === 'PAID'}
+              disabled={b.paymentStatus === 'PAID' || b.airlineRefunded}
               onChange={() => onToggleSelect(b.id)}
-              title={b.paymentStatus === 'PAID' ? 'Booking đã thanh toán xong — không cần thu' : undefined}
+              title={b.airlineRefunded ? 'Booking đã hủy — không chọn được'
+                : b.paymentStatus === 'PAID' ? 'Booking đã thanh toán xong — không cần thu' : undefined}
               className="rounded cursor-pointer disabled:cursor-not-allowed disabled:opacity-30" />
           </td>
         )}
 
         {firstRow && (
           <td className="px-2 py-2 align-middle relative" rowSpan={N}>
-            {primary && badgeCls && (
+            {/* 2026-12-09: Mọi vé đã hủy → không bay → ẩn badge đếm ngược (hủy lẻ vẫn hiện). */}
+            {!bookingAllRef && primary && badgeCls && (
               <span className={`inline-block mb-1 px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${badgeCls}`}
                 title={`Còn ${primary.text} đến chuyến bay`}>
                 ⏱ {primary.text}
@@ -1403,7 +1416,7 @@ function renderBookingRows(b, bIdx, {
 
         {/* Khách hàng — 2 dòng: tên + số vé */}
         <td className="px-2 py-2 align-middle">
-          <div className="font-medium text-gray-900 truncate leading-tight">
+          <div className={`font-medium text-gray-900 truncate leading-tight ${tStrike ? 'line-through text-gray-400' : ''}`}>
             {t.passengerName || '—'}
           </div>
           {/* ── 2026-10-10: click-to-copy — "{route} - {ticketNumber}{kindSuffix}" ──
@@ -1422,7 +1435,7 @@ function renderBookingRows(b, bIdx, {
             title={t.ticketNumber
               ? `Click để copy: ${buildIdCopyString(b.segments, t.ticketNumber, b.kind)}`
               : 'Vé chưa có số'}
-            className="font-mono text-[10px] text-gray-500 truncate leading-tight mt-0.5 block text-left w-full hover:text-blue-700 hover:underline cursor-copy disabled:cursor-default disabled:hover:no-underline">
+            className={`font-mono text-[10px] text-gray-500 truncate leading-tight mt-0.5 block text-left w-full hover:text-blue-700 hover:underline cursor-copy disabled:cursor-default disabled:hover:no-underline ${tStrike ? 'line-through text-gray-400' : ''}`}>
             {t.ticketNumber || ''}
             {hasFace && t.ticketNumber && <span className="ml-1 text-emerald-600">📎</span>}
             {!bookingLevelLinkCode && ticketLinkMap.has(t.id) && (
@@ -1514,6 +1527,7 @@ function renderBookingRows(b, bIdx, {
           currency={b.currency}
           exchangeRate={b.exchangeRate}
           bold1
+          strike={tStrike}
           // 2026-10-10: Vé đầu tiên trong booking → click phí thu hộ sẽ copy
           // TỔNG phí thu hộ của mọi vé trong booking (user tiện gộp vào 1 bút toán).
           value2OverrideSum={
@@ -1530,15 +1544,16 @@ function renderBookingRows(b, bIdx, {
           segments={b.segments}
           ticketNumber={t.ticketNumber}
           bookingCode={b.bookingCode}
+          strike={tStrike}
         />
-        <TdMoney value={subTotal} currency={b.currency} exchangeRate={b.exchangeRate} bold />
-        <TdMoney value={t.issuanceFee} currency={b.currency} exchangeRate={b.exchangeRate} muted />
-        <TdMoney value={sellPrice} currency={b.currency} exchangeRate={b.exchangeRate} bold />
+        <TdMoney value={subTotal} currency={b.currency} exchangeRate={b.exchangeRate} bold strike={tStrike} />
+        <TdMoney value={t.issuanceFee} currency={b.currency} exchangeRate={b.exchangeRate} muted strike={tStrike} />
+        <TdMoney value={sellPrice} currency={b.currency} exchangeRate={b.exchangeRate} bold strike={tStrike} />
 
         {firstRow && (
           <td className="px-2 py-2 text-right align-middle border-l border-r border-gray-200"
             rowSpan={N}>
-            <div className="font-mono tabular-nums text-sm font-bold text-blue-700">
+            <div className={`font-mono tabular-nums text-sm font-bold ${bookingAllRef ? 'line-through text-gray-400' : 'text-blue-700'}`}>
               {formatMoney(bookingTotal, b.currency)}
             </div>
           </td>
@@ -1553,7 +1568,7 @@ function renderBookingRows(b, bIdx, {
                 {/* 2026-11-20: Với booking USD, totalVnd = bookingTotal × tỷ giá
                     + feesVnd (phí VNĐ gốc) → ra con số gộp, không cần sub-line
                     "+ phí" nữa. */}
-                <div className="font-mono tabular-nums text-sm font-bold text-gray-900">
+                <div className={`font-mono tabular-nums text-sm font-bold ${bookingAllRef ? 'line-through text-gray-400' : 'text-gray-900'}`}>
                   {formatMoney(totalVnd, 'VND')}
                 </div>
                 <div className="text-[10px] text-gray-500 tabular-nums">
@@ -1566,7 +1581,9 @@ function renderBookingRows(b, bIdx, {
 
         {firstRow && (
           <td className="px-2 py-2 text-center align-middle" rowSpan={N}>
-            <PaymentCell booking={b} bookingTotal={bookingTotal} onPay={onPay} />
+            {bookingAllRef
+              ? <span className="text-gray-300 text-[11px] no-underline">—</span>
+              : <PaymentCell booking={b} bookingTotal={bookingTotal} onPay={onPay} />}
           </td>
         )}
 
@@ -1574,7 +1591,7 @@ function renderBookingRows(b, bIdx, {
             Dòng 1: Đối chiếu · Xuất trình — hai việc hay làm nhất.
             Dòng 2: Upload · Sửa · Xoá. */}
         <td className="px-2 py-2 align-middle">
-          <div className="flex flex-col items-end gap-1">
+          <div className="flex flex-col items-end gap-1 no-underline">
             {t.note && (
               <button type="button"
                 onClick={() => onNote({ passengerName: t.passengerName || '(vé)', note: t.note })}
@@ -1583,7 +1600,39 @@ function renderBookingRows(b, bIdx, {
                 📝
               </button>
             )}
-            {firstRow && (
+            {firstRow && (done ? (
+              // 2026-12-09: Booking đã hoàn xong — chỉ Đối chiếu · Upload · Xem thông tin.
+              <>
+                <div className="flex items-center justify-end gap-1">
+                  <button type="button" onClick={onReconcile}
+                    title="Đối chiếu — dữ liệu đang lưu cạnh ảnh đã upload"
+                    className="w-7 h-7 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-700 flex items-center justify-center">
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="4" width="7" height="16" rx="1" />
+                      <rect x="14" y="4" width="7" height="16" rx="1" />
+                      <line x1="12" y1="9" x2="12" y2="15" />
+                    </svg>
+                  </button>
+                  <button type="button" onClick={() => onUpload(b)}
+                    title="Upload (Thông tin booking / Mặt vé / Hóa đơn)"
+                    className="w-7 h-7 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                  </button>
+                </div>
+                {/* 2026-12-09: wrapper KHÔNG dùng flex → nút inline-flex thành atomic
+                    inline, line-through của <tr> không "ăn" vào nút Xem thông tin. */}
+                <div className="text-right">
+                  <RefundStateActions b={b} variant="desktop"
+                    onPaidBack={onToggleMoneyBack}
+                    onCustomerRefund={onToggleCustomerRefunded}
+                    onRefundInfo={onRefundInfo} />
+                </div>
+              </>
+            ) : (
               <>
                 <div className="flex items-center justify-end gap-1">
                   <button type="button" onClick={onReconcile}
@@ -1628,8 +1677,8 @@ function renderBookingRows(b, bIdx, {
                   <button type="button" onClick={onDelete}
                     title="Xóa booking"
                     className="w-7 h-7 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center">🗑</button>
-                  {/* 2026-12-08: nút Hủy vé — chỉ khi chưa hủy */}
-                  {!b.airlineRefunded && (
+                  {/* 2026-12-09: nút Hủy vé — chỉ Vé mới (NEW) & mọi chặng chưa khởi hành */}
+                  {canCancelBooking(b, nowTick) && (
                     <button type="button" onClick={onAirlineRefund}
                       title="Hủy vé (hãng hoàn/hủy)"
                       className="w-7 h-7 rounded-md bg-slate-50 hover:bg-slate-200 text-slate-600 flex items-center justify-center">✕</button>
@@ -1645,7 +1694,7 @@ function renderBookingRows(b, bIdx, {
                   </div>
                 )}
               </>
-            )}
+            ))}
           </div>
         </td>
       </tr>
@@ -1654,6 +1703,41 @@ function renderBookingRows(b, bIdx, {
 }
 
 // ── Sub-components ─────────────────────────────────────
+
+// 2026-12-09: Booking có thu tiền khách hay chưa (gồm cả thanh toán 1 phần).
+function refundPaidAny(b) { return (parseAmount(b?.paidAmount) || 0) > 0.5 }
+// 2026-12-09: Booking đã XỬ LÝ HOÀN XONG (trạng thái cuối):
+//   - đã hoàn khách, HOẶC
+//   - vé chưa thu tiền khách (paidAmount = 0) mà hãng đã hoàn → không cần hoàn khách.
+//   Khi done → gạch ngang giá trị, ẩn badge thanh toán, chỉ giữ Đối chiếu + Upload
+//   + Xem thông tin.
+// 2026-12-09: có BẤT KỲ vé nào bị hủy (hủy toàn bộ HOẶC hủy một phần).
+function anyRefunded(b) { return !!b?.airlineRefunded || !!b?.partiallyRefunded }
+// Trạng thái CUỐI của NHÓM vé bị hủy (aggregate: mọi vé-hủy đều terminal).
+//   b.refundMoneyBack / b.customerRefunded do BE tính trên nhóm vé đã hủy.
+function isRefundDone(b) {
+  if (!anyRefunded(b)) return false
+  return !!b.customerRefunded || (!!b.refundMoneyBack && !refundPaidAny(b))
+}
+// Cả BOOKING hoàn xong = MỌI vé đã hủy (airlineRefunded) + nhóm vé-hủy terminal
+//   → gạch + gọn nút cho cả booking.
+function isBookingFullyDone(b) { return !!b?.airlineRefunded && isRefundDone(b) }
+// 1 VÉ cụ thể đã hoàn xong (per-ticket terminal). paidAny = booking đã thu tiền.
+function isTicketRefundDone(t, paidAny) {
+  if (!t?.airlineRefunded) return false
+  return !!t.customerRefunded || (!!t.refundMoneyBack && !paidAny)
+}
+
+// 2026-12-09: Điều kiện được phép HỦY (hiện nút ✕):
+//   1) Loại booking = Vé mới (NEW). Dịch vụ / Hoàn / Đổi → KHÔNG cho hủy.
+//   2) Vé chưa khởi hành — KHÔNG chặng nào đã qua giờ khởi hành.
+//   3) Còn ÍT NHẤT 1 vé chưa hủy (hủy lẻ: vẫn mở được để hủy tiếp vé khác).
+function canCancelBooking(b, now = Date.now()) {
+  if (!b || b.kind !== 'NEW') return false
+  const anyDeparted = (b.segments || []).some(s => s.departLocalMs && s.departLocalMs <= now)
+  if (anyDeparted) return false
+  return (b.tickets || []).some(t => !t.airlineRefunded)
+}
 
 /**
  * 2026-12-09: Nhóm nút theo TRẠNG THÁI hoàn vé — chỉ hiện nút của bước hiện tại
@@ -1664,13 +1748,16 @@ function renderBookingRows(b, bIdx, {
  *   variant='mobile' → style pill giống nút Đối chiếu/Xuất trình/Upload.
  */
 function RefundStateActions({ b, variant = 'desktop', onPaidBack, onCustomerRefund, onRefundInfo }) {
-  if (!b.airlineRefunded) return null
+  if (!anyRefunded(b)) return null
   const mobile = variant === 'mobile'
+  // 2026-12-09: no-underline ngay trên nút — booking done có line-through ở card,
+  //   nút là flex-item (block-level) nên vẫn bị gạch nếu không ép bỏ ở chính nút.
   const base = mobile
-    ? 'text-[11px] px-2 py-1 rounded-md font-semibold inline-flex items-center gap-1 flex-1 justify-center'
-    : 'h-7 px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1'
+    ? 'no-underline text-[11px] px-2 py-1 rounded-md font-semibold inline-flex items-center gap-1 flex-1 justify-center'
+    : 'no-underline h-7 px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1'
 
-  if (b.customerRefunded) {
+  // 2026-12-09: Trạng thái CUỐI (xem isRefundDone) → chỉ còn nút xem thông tin.
+  if (isRefundDone(b)) {
     return (
       <button type="button" onClick={() => onRefundInfo(b)}
         title="Xem thông tin hoàn vé (biên bản + bằng chứng đã hoàn khách)"
@@ -1892,7 +1979,7 @@ async function copyMoneyAsClipboard(numericValue, currency, exchangeRate, rawCop
   }
 }
 
-function TdMoney({ value, currency, exchangeRate, bold, muted }) {
+function TdMoney({ value, currency, exchangeRate, bold, muted, strike }) {
   const n = typeof value === 'number' ? value : parseAmount(value)
   const cls =
     !Number.isFinite(n) ? 'text-gray-300'
@@ -1900,22 +1987,25 @@ function TdMoney({ value, currency, exchangeRate, bold, muted }) {
         : bold ? 'text-gray-900 font-semibold'
           : 'text-gray-700'
   const isClickable = Number.isFinite(n) && n !== 0
+  // 2026-12-09: nút <button> là inline-block nên KHÔNG dính line-through của <tr>.
+  //   Khi booking đã hoàn xong → ép gạch ngang ngay trên nút.
   return (
     <td className="px-2 py-2 text-left font-mono tabular-nums align-middle">
       <button type="button"
         onClick={isClickable ? () => copyMoneyAsClipboard(n, currency, exchangeRate) : undefined}
         disabled={!isClickable}
         title={isClickable ? (currency === 'USD' ? 'Click để copy (quy đổi VND)' : 'Click để copy') : undefined}
-        className={`${cls} text-left ${isClickable ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
+        className={`${cls} ${strike ? 'line-through text-gray-400' : ''} text-left ${isClickable ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
         {formatMoney(n, currency, { withUnit: false })}
       </button>
     </td>
   )
 }
 
-function TdMoneyPair({ value1, value2, currency, exchangeRate, bold1, value2OverrideSum }) {
+function TdMoneyPair({ value1, value2, currency, exchangeRate, bold1, value2OverrideSum, strike }) {
   const n1 = typeof value1 === 'number' ? value1 : parseAmount(value1)
   const n2 = typeof value2 === 'number' ? value2 : parseAmount(value2)
+  const sk = strike ? 'line-through text-gray-400' : ''
   const cls1 =
     !Number.isFinite(n1) ? 'text-gray-300'
       : bold1 ? 'text-gray-900 font-semibold'
@@ -1932,7 +2022,7 @@ function TdMoneyPair({ value1, value2, currency, exchangeRate, bold1, value2Over
         onClick={clickable1 ? () => copyMoneyAsClipboard(n1, currency, exchangeRate) : undefined}
         disabled={!clickable1}
         title={clickable1 ? (currency === 'USD' ? 'Click để copy (quy đổi VND)' : 'Click để copy') : undefined}
-        className={`${cls1} text-left block ${clickable1 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
+        className={`${cls1} ${sk} text-left block ${clickable1 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
         {formatMoney(n1, currency, { withUnit: false })}
       </button>
       <button type="button"
@@ -1943,7 +2033,7 @@ function TdMoneyPair({ value1, value2, currency, exchangeRate, bold1, value2Over
             ? `Click để copy TỔNG phí thu hộ cả booking: ${formatMoney(value2OverrideSum, currency, { withUnit: false })}`
             : (currency === 'USD' ? 'Click để copy (quy đổi VND)' : 'Click để copy'))
           : undefined}
-        className={`text-[10px] text-left block ${hasSumOverride ? 'text-blue-600 font-semibold' : 'text-gray-400'} ${clickable2 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
+        className={`text-[10px] text-left block ${sk} ${hasSumOverride ? 'text-blue-600 font-semibold' : 'text-gray-400'} ${clickable2 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
         {Number.isFinite(n2) && n2 !== 0 ? formatMoney(n2, currency, { withUnit: false }) : '—'}
       </button>
     </td>
@@ -1984,17 +2074,18 @@ function titleCaseVi(str) {
     .join('')
 }
 
-function TdInvoiceAndFees({ withCollection, fees, currency, exchangeRate, segments, ticketNumber, bookingCode }) {
+function TdInvoiceAndFees({ withCollection, fees, currency, exchangeRate, segments, ticketNumber, bookingCode, strike }) {
   const n1 = typeof withCollection === 'number' ? withCollection : parseAmount(withCollection)
   const clickable1 = Number.isFinite(n1) && n1 !== 0
   const feesList = Array.isArray(fees) ? fees : []
+  const sk = strike ? 'line-through text-gray-400' : ''
   return (
     <td className="px-2 py-2 text-left font-mono tabular-nums align-middle">
       <button type="button"
         onClick={clickable1 ? () => copyMoneyAsClipboard(n1, currency, exchangeRate) : undefined}
         disabled={!clickable1}
         title={clickable1 ? (currency === 'USD' ? 'Click để copy (quy đổi VND)' : 'Click để copy') : undefined}
-        className={`text-gray-900 font-semibold text-left block ${clickable1 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
+        className={`text-gray-900 font-semibold text-left block ${sk} ${clickable1 ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
         {formatMoney(n1, currency, { withUnit: false })}
       </button>
       {feesList.length === 0 ? (
@@ -2029,7 +2120,7 @@ function TdInvoiceAndFees({ withCollection, fees, currency, exchangeRate, segmen
                 <button type="button"
                   onClick={copyLabel}
                   title={`Click để copy: "${copyText}"`}
-                  className="text-gray-600 truncate text-left block w-full hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy">
+                  className={`text-gray-600 truncate text-left block w-full hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy ${sk}`}>
                   {label}
                 </button>
                 <button type="button"
@@ -2038,7 +2129,7 @@ function TdInvoiceAndFees({ withCollection, fees, currency, exchangeRate, segmen
                   title={canCopy
                     ? (feeCur === 'USD' ? 'Click để copy (quy đổi VND)' : 'Click để copy')
                     : undefined}
-                  className={`font-mono tabular-nums text-left block w-full ${feeCur !== currency ? 'text-amber-700 font-semibold' : 'text-gray-700'
+                  className={`font-mono tabular-nums text-left block w-full ${sk} ${feeCur !== currency ? 'text-amber-700 font-semibold' : 'text-gray-700'
                     } ${canCopy ? 'hover:bg-blue-50 hover:text-blue-700 rounded px-1 -mx-1 cursor-copy' : ''}`}>
                   {formatMoney(amt, feeCur, { withUnit: false })}
                   {feeCur !== currency && (
@@ -2127,6 +2218,11 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
   const bookingTotal = sumAmounts(...(b.tickets || []).map(t =>
     sumAmounts(t.basePrice, t.collectionFee,
       sumFeesSameCurrency(t.fees, b.currency), t.issuanceFee)))
+  // 2026-12-09: done = cả booking hoàn xong (gọn nút); bookingAllRef = mọi vé đã
+  //   hủy (gạch tổng, ẩn đếm ngược/thanh toán). Hủy lẻ: chỉ gạch vé bị hủy.
+  const done = isBookingFullyDone(b)
+  const bookingAllRef = !!b.airlineRefunded
+  const paidAny = refundPaidAny(b)
   const primary = primaryDeparture(b.segments, nowTick)
   // 2026-11-19: Chỉ hiện badge đếm ngược giờ bay cho booking Vé mới / Đổi vé.
   const showDepartBadge = b.kind === 'NEW' || b.kind === 'EXCHANGE'
@@ -2165,14 +2261,19 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
   const { sortedTickets } = groupTicketsByCompany(b.tickets || [])
 
   return (
-    <div className={`rounded-xl border shadow-sm p-3 relative ${toneCls}`}>
+    <div className={`rounded-xl border shadow-sm p-3 relative ${toneCls} ${bookingAllRef ? 'opacity-70' : ''}`}>
       {/* Header: countdown + loại·hãng + mã booking NẰM CÙNG DÒNG */}
       <div className="flex items-start gap-2 mb-2">
+        {/* 2026-12-09: Booking đã PAID / đã hủy → không chọn để thu batch. */}
         <input type="checkbox" checked={isSelected}
+          disabled={b.paymentStatus === 'PAID' || b.airlineRefunded}
           onChange={() => onToggleSelect(b.id)}
-          className="mt-1.5 rounded cursor-pointer shrink-0" />
+          title={b.airlineRefunded ? 'Booking đã hủy — không chọn được'
+            : b.paymentStatus === 'PAID' ? 'Booking đã thanh toán xong — không cần thu' : undefined}
+          className="mt-1.5 rounded cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-30" />
         <div className="flex-1 min-w-0 flex items-center gap-1.5 flex-wrap">
-          {primary && showDepartBadge && (
+          {/* 2026-12-09: Booking đã hoàn → ẩn badge đếm ngược giờ bay. */}
+          {!bookingAllRef && primary && showDepartBadge && (
             <span className={`inline-block px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold ${badgeCls}`}>
               ⏱ {primary.text}
             </span>
@@ -2205,11 +2306,16 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
             {b.sharedTicketFace && b.bookingFace && <span className="ml-1 text-emerald-600">📎</span>}
           </button>
         </div>
-        <button onClick={onEdit} className="text-gray-500 hover:text-gray-800 w-7 h-7 rounded-md hover:bg-gray-100 shrink-0">✎</button>
-        <button onClick={onDelete} className="text-gray-500 hover:text-rose-600 w-7 h-7 rounded-md hover:bg-rose-50 shrink-0">🗑</button>
-        {/* 2026-12-08: nút Hủy vé — chỉ khi chưa hủy. Khi đã hủy, nút trạng thái
-            hoàn vé nằm ở footer (đồng bộ style với Đối chiếu/Xuất trình/Upload). */}
-        {!b.airlineRefunded && (
+        {/* 2026-12-09: Booking đã hoàn xong → ẩn Sửa/Xóa, chỉ còn Đối chiếu/Upload/Xem thông tin. */}
+        {!done && (
+          <>
+            <button onClick={onEdit} className="text-gray-500 hover:text-gray-800 w-7 h-7 rounded-md hover:bg-gray-100 shrink-0 no-underline">✎</button>
+            <button onClick={onDelete} className="text-gray-500 hover:text-rose-600 w-7 h-7 rounded-md hover:bg-rose-50 shrink-0 no-underline">🗑</button>
+          </>
+        )}
+        {/* 2026-12-09: nút Hủy vé — chỉ Vé mới (NEW) & mọi chặng chưa khởi hành.
+            Khi đã hủy, nút trạng thái hoàn vé nằm ở footer. */}
+        {canCancelBooking(b, nowTick) && (
           <button onClick={onAirlineRefund} title="Hủy vé (hãng hoàn/hủy)"
             className="text-slate-500 hover:text-slate-800 w-7 h-7 rounded-md hover:bg-slate-100 shrink-0">✕</button>
         )}
@@ -2226,7 +2332,8 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
       {/* Hành trình — highlight chặng đang được đếm ngược */}
       <div className="text-[11px] mb-2 space-y-0.5">
         {(b.segments || []).map((s, i) => {
-          const isActive = primary && s.departLocalMs === primary.departMs
+          // 2026-12-09: Vé đã hủy → không highlight chặng sắp khởi hành nữa.
+          const isActive = !b.airlineRefunded && primary && s.departLocalMs === primary.departMs
           return (
             <div key={i} className={`px-1.5 py-0.5 rounded ${isActive ? 'bg-amber-200/70 ring-1 ring-amber-300 font-semibold' : ''}`}>
               {/* 2026-11-16: Khi highlight (nền vàng), ép chữ màu tối bằng arbitrary
@@ -2242,17 +2349,20 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
       <div className="divide-y divide-gray-100 -mx-3">
         {sortedTickets.map(t => {
           const hasFace = faceStatus(b, t.id)
+          // 2026-12-09: vé bị hủy → gạch ngang riêng vé đó (hủy lẻ).
+          const tStrike = !!t.airlineRefunded
+          const skCls = tStrike ? 'line-through text-gray-400' : ''
           return (
-            <div key={t.id} className="px-3 py-2">
+            <div key={t.id} className={`px-3 py-2 ${tStrike ? 'opacity-70' : ''}`}>
               <div className="flex items-start gap-2">
                 <div className="flex-1 min-w-0">
                   {/* Tên khách dài → WRAP, không truncate */}
                   <div className="flex items-start gap-1.5 mb-0.5 flex-wrap">
                     <CompanyLabel short={t.companyShortName} full={t.companyName} />
-                    <span className="text-sm font-semibold text-gray-900 break-words">{t.passengerName || '—'}</span>
+                    <span className={`text-sm font-semibold text-gray-900 break-words ${skCls}`}>{t.passengerName || '—'}</span>
                   </div>
                   {/* Vé không có số → emdash, KHÔNG hiện "chưa có số vé" */}
-                  <div className="font-mono text-[10px] text-gray-500 break-all"
+                  <div className={`font-mono text-[10px] text-gray-500 break-all ${skCls}`}
                     title={hasFace ? 'Vé này đã có mặt vé' : 'Vé chưa có mặt vé'}>
                     {t.ticketNumber || '—'}
                     {hasFace && <span className="ml-1 text-emerald-600">📎</span>}
@@ -2263,7 +2373,7 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
                     </div>
                   )}
                 </div>
-                <div className="font-mono tabular-nums text-sm font-bold text-gray-900 shrink-0">
+                <div className={`font-mono tabular-nums text-sm font-bold shrink-0 ${tStrike ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
                   {formatMoney(
                     sumAmounts(t.basePrice, t.collectionFee,
                       sumFeesSameCurrency(t.fees, b.currency), t.issuanceFee),
@@ -2295,13 +2405,16 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
       {/* 2026-11-20: Footer 2-hàng ở màn hẹp (< sm), 1-hàng ở màn rộng. ─
           Hàng 1: badge trạng thái thanh toán + tổng tiền (gần như luôn thấy).
           Hàng 2: 2 nút action Xuất trình / Upload. Trên sm+ gộp về 1 hàng. */}
-      <div className="mt-2 pt-2 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center gap-2">
+      <div className="mt-2 pt-2 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center gap-2 no-underline">
         <div className="flex items-center justify-between gap-2 sm:contents">
-          <button type="button" onClick={() => onPay(b)}
-            className={`px-2 py-1 rounded-md ${stCls} text-[11px] font-bold shrink-0`}>
-            {stLabel}
-          </button>
-          <span className="font-mono tabular-nums font-bold text-blue-700 text-sm sm:order-last sm:ml-auto truncate">
+          {/* 2026-12-09: Booking đã hoàn xong → ẩn badge thanh toán */}
+          {!bookingAllRef && (
+            <button type="button" onClick={() => onPay(b)}
+              className={`px-2 py-1 rounded-md ${stCls} text-[11px] font-bold shrink-0`}>
+              {stLabel}
+            </button>
+          )}
+          <span className={`font-mono tabular-nums font-bold text-sm sm:order-last sm:ml-auto truncate ${bookingAllRef ? 'text-gray-400 line-through' : 'text-blue-700'}`}>
             {formatMoney(bookingTotal, b.currency)}
           </span>
         </div>
@@ -2313,13 +2426,16 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
             </svg>
             Đối chiếu
           </button>
-          <button type="button" onClick={() => onPresent(b)}
-            className="text-[11px] px-2 py-1 rounded-md bg-blue-100 text-blue-700 font-semibold inline-flex items-center gap-1 flex-1 sm:flex-none justify-center">
-            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" />
-            </svg>
-            Xuất trình
-          </button>
+          {/* 2026-12-09: ẩn Xuất trình khi đã hoàn xong */}
+          {!done && (
+            <button type="button" onClick={() => onPresent(b)}
+              className="text-[11px] px-2 py-1 rounded-md bg-blue-100 text-blue-700 font-semibold inline-flex items-center gap-1 flex-1 sm:flex-none justify-center">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" />
+              </svg>
+              Xuất trình
+            </button>
+          )}
           <button type="button" onClick={() => onUpload(b)}
             className="text-[11px] px-2 py-1 rounded-md bg-emerald-100 text-emerald-700 font-semibold inline-flex items-center gap-1 flex-1 sm:flex-none justify-center">
             <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -2331,8 +2447,10 @@ function MobileBookingCard({ booking: b, nowTick, isSelected, onToggleSelect,
       </div>
 
       {/* 2026-12-09: hàng nút theo trạng thái hoàn vé (style đồng bộ Đối chiếu/…) */}
-      {b.airlineRefunded && (
-        <div className="mt-2 flex items-center gap-2">
+      {anyRefunded(b) && (
+        // 2026-12-09: Khi done → wrapper KHÔNG flex để nút inline-flex thành atomic
+        //   inline (line-through của card không "ăn" vào nút Xem thông tin).
+        <div className={`mt-2 no-underline ${done ? '' : 'flex items-center gap-2'}`}>
           <RefundStateActions b={b} variant="mobile"
             onPaidBack={onToggleMoneyBack}
             onCustomerRefund={onToggleCustomerRefunded}
