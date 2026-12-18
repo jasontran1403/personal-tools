@@ -23,6 +23,7 @@ import {
   Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
 import Modal from '../common/Modal'
+import { useTheme } from '../../theme/ThemeProvider'
 import { compareYearOptions } from '../../lib/debtChartData'
 
 // ── Bảng màu (thẩm mỹ, tương phản tốt) ────────────────────────────────────
@@ -142,7 +143,7 @@ function ChartTooltip({ active, payload, hasCompare }) {
     </div>
   )
   return (
-    <div className="rounded-lg border border-gray-200 bg-white/95 backdrop-blur px-3 py-2 shadow-lg min-w-[220px]">
+    <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-lg min-w-[220px]">
       <div className="text-xs font-bold text-gray-800 mb-1.5">
         {row.label}{hasCompare && row.cmpLabel ? <span className="text-gray-400 font-medium"> · so với {row.cmpLabel}</span> : null}
       </div>
@@ -172,6 +173,16 @@ export default function DebtRevenueChart({
   const [sel, setSel] = useState(null)        // điểm được click
   const [modalOpen, setModalOpen] = useState(false)
   const hasCompare = compareYear != null
+
+  // 2026-12-18: Màu SVG (trục/lưới) theo theme — Recharts dùng hex inline nên
+  //   KHÔNG được darkmode.css remap như class Tailwind; phải tự đổi theo dark.
+  const { resolved } = useTheme()
+  const dark = resolved === 'dark'
+  const axGrid = dark ? '#273349' : '#EEF0F4'
+  const axLine = dark ? '#3b4a63' : '#E5E7EB'
+  const tkVnd  = dark ? '#a5b4fc' : '#4f46e5'   // trục trái (tiền vé) — indigo
+  const tkIss  = dark ? '#5eead4' : '#0d9488'   // trục phải (phí xuất vé) — teal
+  const cursorFill = dark ? 'rgba(129,140,248,0.14)' : 'rgba(99,102,241,0.06)'
 
   const isHidden = (k) => !!hidden[k]
   const toggle = (k) => setHidden(h => ({ ...h, [k]: !h[k] }))
@@ -237,7 +248,7 @@ export default function DebtRevenueChart({
             className={`inline-flex items-center gap-1.5 text-[11px] font-medium transition ${isHidden(it.k) ? 'opacity-35' : 'opacity-100'}`}>
             <span className="w-3.5 h-3.5 rounded-sm inline-block"
               style={{ background: it.shape === 'line' ? 'transparent' : it.color, border: `2px solid ${it.color}`, borderRadius: it.shape === 'line' ? 999 : 3 }} />
-            <span className="text-gray-600">{it.name}</span>
+            <span className="text-gray-700">{it.name}</span>
           </button>
         ))}
       </div>
@@ -263,11 +274,16 @@ export default function DebtRevenueChart({
                 </linearGradient>
               </defs>
 
-              <CartesianGrid strokeDasharray="3 3" stroke="#EEF0F4" vertical={false} />
-              <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#6B7280' }} tickLine={false} axisLine={{ stroke: '#E5E7EB' }} interval={0} />
-              <YAxis yAxisId="vnd" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: '#6B7280' }} tickLine={false} axisLine={false} width={48} />
-              <YAxis yAxisId="cnt" orientation="right" allowDecimals={false} tick={{ fontSize: 11, fill: '#9CA3AF' }} tickLine={false} axisLine={false} width={36} />
-              <Tooltip content={<ChartTooltip hasCompare={hasCompare} />} cursor={{ fill: 'rgba(99,102,241,0.06)' }} />
+              <CartesianGrid strokeDasharray="3 3" stroke={axGrid} vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }} interval={0} />
+              {/* Trục trái: Tổng tiền vé bán (trăm triệu → tỷ) */}
+              <YAxis yAxisId="vnd" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={48} />
+              {/* 2026-12-18: Trục phải RIÊNG cho Tổng phí xuất vé (vài triệu → chục triệu)
+                  — trước đây dùng chung trục trái nên bị dí sát đáy. */}
+              <YAxis yAxisId="iss" orientation="right" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkIss }} tickLine={false} axisLine={false} width={46} />
+              {/* Số vé bán: trục ẩn (đọc giá trị ở tooltip / panel chi tiết) để tránh 3 trục chen chúc. */}
+              <YAxis yAxisId="cnt" orientation="right" allowDecimals={false} hide />
+              <Tooltip content={<ChartTooltip hasCompare={hasCompare} />} cursor={{ fill: cursorFill }} />
 
               {/* Năm so sánh (vẽ trước để nằm dưới) */}
               {hasCompare && (
@@ -276,7 +292,7 @@ export default function DebtRevenueChart({
                   isAnimationActive animationDuration={650} />
               )}
               {hasCompare && (
-                <Area yAxisId="vnd" dataKey="ciss" name={`Phí xuất vé ${compareYear}`} type="monotone"
+                <Area yAxisId="iss" dataKey="ciss" name={`Phí xuất vé ${compareYear}`} type="monotone"
                   stroke={C.issC} strokeWidth={2} strokeDasharray="5 4" fill="url(#gIssC)" dot={false}
                   hide={isHidden('ciss')} isAnimationActive animationDuration={650} />
               )}
@@ -285,7 +301,7 @@ export default function DebtRevenueChart({
               <Bar yAxisId="vnd" dataKey="ticket" name="Tổng tiền vé bán" fill="url(#gTicket)"
                 radius={[4, 4, 0, 0]} maxBarSize={30} hide={isHidden('ticket')}
                 isAnimationActive animationDuration={700} />
-              <Area yAxisId="vnd" dataKey="iss" name="Tổng phí xuất vé" type="monotone"
+              <Area yAxisId="iss" dataKey="iss" name="Tổng phí xuất vé" type="monotone"
                 stroke={C.iss} strokeWidth={2.5} fill="url(#gIss)" dot={false}
                 hide={isHidden('iss')} isAnimationActive animationDuration={700} />
 
