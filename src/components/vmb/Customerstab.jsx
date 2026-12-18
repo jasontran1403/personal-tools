@@ -472,8 +472,7 @@ function DebtDatesBadges({ bookings, fluid = false }) {
     //   Dùng cùng 1 value cho gap-x / gap-y → spacing đều.
     // ml-auto để wrapper flex này được đẩy sát biên phải của cell (vì td
     //   `text-right` chỉ ảnh hưởng inline content).
-    <div className={`mt-1 flex flex-wrap gap-1.5 ${fluid ? 'justify-start' : 'ml-auto justify-end'}`}
-      style={fluid ? undefined : { width: 260 }}>
+    <div className={`mt-1 flex flex-wrap gap-1.5 w-full ${fluid ? 'justify-start' : 'justify-end'}`}>
       {out.map((x, i) => (
         <span key={i}
           title={x.kind === 'issue'
@@ -626,17 +625,28 @@ export default function CustomersTab({ onOpenInvoices }) {
     return { fromMs: at(range.from, false), toMs: at(range.to, true) }
   }, [range])
 
-  // 2026-12-18: Danh sách hãng có trong dữ liệu (để đổ vào nút lọc) + số booking.
+  // 2026-12-18: Danh sách hãng + SỐ VÉ BÁN TRONG KHOẢNG THỜI GIAN đang lọc
+  //   (trước đây đếm tổng mọi thời điểm → không khớp bộ lọc ngày).
   const airlineOptions = useMemo(() => {
     const m = new Map()
+    // Giữ mọi hãng xuất hiện (kể cả 0 vé trong kỳ) để dropdown ổn định.
+    for (const b of bookings) { const c = b.airlineCode; if (c && !m.has(c)) m.set(c, 0) }
     for (const b of bookings) {
-      const code = b.airlineCode || ''
+      const code = b.airlineCode
       if (!code) continue
-      m.set(code, (m.get(code) || 0) + 1)
+      const soldAt = b.saleDate || b.createdAt || 0
+      if (fromMs != null && soldAt < fromMs) continue
+      if (toMs != null && soldAt > toMs) continue
+      let cnt = 0
+      for (const t of (b.tickets || [])) {
+        const s = ticketSums(t, b)
+        if ((s.ticketPrice || 0) + (s.issuanceFee || 0) > 0.5) cnt += 1
+      }
+      m.set(code, (m.get(code) || 0) + cnt)
     }
     return [...m.entries()].map(([code, count]) => ({ code, count }))
       .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
-  }, [bookings])
+  }, [bookings, fromMs, toMs])
 
   // 2026-12-18: Booking sau khi LỌC HÃNG — nguồn dùng chung cho card/bảng/chart.
   const scopedBookings = useMemo(() => {
@@ -1142,17 +1152,19 @@ export default function CustomersTab({ onOpenInvoices }) {
       <div className="hidden lg:block flex-1 overflow-auto rounded-xl border border-gray-200 bg-white">
         {/* 2026-11-08 (rev4): table-layout fixed + colgroup — đảm bảo widths
             giống hệt ở cả 2 tab Công ty / Khách lẻ, không bị flick layout. */}
-        <table className="w-full text-sm" style={{ tableLayout: 'fixed' }}>
+        <table className="w-full text-sm min-w-[900px]" style={{ tableLayout: 'fixed' }}>
           {/* 2026-11-12: KHÔNG chèn comment JSX giữa các <col/> — sinh whitespace
               text node → React warning validateDOMNesting trong <colgroup>.
-              Thứ tự cột: Tên · Tổng tiền vé · Phí xuất vé · Doanh thu · Công nợ · Ngày sắp tới. */}
+              Thứ tự cột: Tên · Tổng tiền vé · Phí xuất vé · Doanh thu · Công nợ · Ngày sắp tới.
+              2026-12-18: nới cột Công nợ (badge ngày) + min-w cho bảng để cột phải hẹp
+              (layout 2 cột) không bị dồn lệch; cuộn ngang khi cần. */}
           <colgroup>
-            <col style={{ width: '26%' }} />
+            <col style={{ width: '24%' }} />
             <col style={{ width: '12%' }} />
             <col style={{ width: '14%' }} />
             <col style={{ width: '13%' }} />
-            <col style={{ width: '20%' }} />
-            <col style={{ width: '15%' }} />
+            <col style={{ width: '24%' }} />
+            <col style={{ width: '13%' }} />
           </colgroup>
           <thead className="sticky top-0 z-10 bg-gray-50">
             {/* 2026-11-08 (rev5): tương tự body — pseudo ::after inset khỏi

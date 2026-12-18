@@ -17,7 +17,7 @@
  *
  * Lib: recharts  →  npm i recharts
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ComposedChart, Bar, Area, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer,
@@ -45,6 +45,16 @@ function fmtShort(n) {
   return String(Math.round(n))
 }
 function fmtVnd(n) { return new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + ' đ' }
+
+/** Làm tròn LÊN số "đẹp" (1/2/5 × 10^n) để trục trái cố định & trục cuộn trùng mốc chia. */
+function niceCeil(n) {
+  if (!n || n <= 0) return 1
+  const exp = Math.floor(Math.log10(n))
+  const base = Math.pow(10, exp)
+  const f = n / base
+  const nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10
+  return nf * base
+}
 
 // ── Lọc hãng (dropdown nhiều lựa chọn) ─────────────────────────────────────
 // options: [{ code, count }]; value: array mã hãng hoặc null (= tất cả).
@@ -188,11 +198,12 @@ export default function DebtRevenueChart({
   //   BĂNG dọc khác nhau để không dính/đè nhau:
   //     • Phí xuất vé (area, trục iss) → băng DƯỚI  (domain 0..max*2.3).
   //     • Số vé bán  (line, trục cnt)  → băng TRÊN  (domain âm → đẩy lên cao).
-  const { issDomain, cntDomain } = useMemo(() => {
-    let mi = 0, mc = 0
+  const { issDomain, cntDomain, vndMax } = useMemo(() => {
+    let mi = 0, mc = 0, mv = 0
     for (const d of data) {
       mi = Math.max(mi, d.iss || 0, d.ciss || 0)
       mc = Math.max(mc, d.count || 0, d.ccount || 0)
+      mv = Math.max(mv, d.ticket || 0, d.cticket || 0)
     }
     mi = mi || 1; mc = mc || 1
     return {
@@ -200,8 +211,32 @@ export default function DebtRevenueChart({
       // cao (thêm headroom phía trên) để không sát đỉnh chart.
       issDomain: [0, Math.ceil(mi * 2.3)],
       cntDomain: [-Math.ceil(mc * 1.1), Math.ceil(mc * 1.9)],
+      // Domain cố định cho trục TRÁI (tiền vé) để trục cố định & chart cuộn trùng mốc.
+      vndMax: niceCeil(mv || 1),
     }
   }, [data])
+
+  // 2026-12-18: Kéo (chuột/chạm) để pan ngang vùng chart; trục trái tách riêng cố định.
+  const AXIS_W = 52
+  const scrollRef = useRef(null)
+  const dragRef = useRef({ down: false, moved: false, x: 0, left: 0 })
+  const onPanDown = (e) => {
+    const el = scrollRef.current; if (!el) return
+    dragRef.current = { down: true, moved: false, x: e.clientX, left: el.scrollLeft }
+    try { el.setPointerCapture(e.pointerId) } catch { /* noop */ }
+  }
+  const onPanMove = (e) => {
+    const el = scrollRef.current, d = dragRef.current
+    if (!el || !d.down) return
+    const dx = e.clientX - d.x
+    if (Math.abs(dx) > 4) d.moved = true
+    el.scrollLeft = d.left - dx
+  }
+  const onPanUp = (e) => {
+    const el = scrollRef.current
+    dragRef.current.down = false
+    try { el && el.releasePointerCapture(e.pointerId) } catch { /* noop */ }
+  }
 
   const isHidden = (k) => !!hidden[k]
   const toggle = (k) => setHidden(h => ({ ...h, [k]: !h[k] }))
@@ -226,6 +261,8 @@ export default function DebtRevenueChart({
   }, [hasCompare, compareYear])
 
   const onChartClick = (state) => {
+    // Vừa kéo để pan → không coi là click mở modal.
+    if (dragRef.current.moved) { dragRef.current.moved = false; return }
     const i = state?.activeTooltipIndex
     if (i == null || !data[i]) { setSel(null); return }
     setSel(data[i])
@@ -272,11 +309,28 @@ export default function DebtRevenueChart({
         ))}
       </div>
 
-      {/* Chart (pan ngang khi hẹp) */}
-      <div className="px-1 sm:px-2 py-2 overflow-x-auto">
+      {/* Chart: trục TRÁI cố định + vùng cuộn/PAN (kéo chuột/chạm) */}
+      <div className="px-1 sm:px-2 py-2 flex">
+        {/* Trục trái (tiền vé) — CỐ ĐỊNH, không cuộn */}
+        <div className="shrink-0" style={{ width: AXIS_W }}>
+          <ResponsiveContainer width="100%" height={430}>
+            <ComposedChart data={data} margin={{ top: 14, right: 0, bottom: 6, left: 6 }}>
+              <YAxis yAxisId="vnd" domain={[0, vndMax]} tickFormatter={fmtShort}
+                tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={AXIS_W - 6} />
+              <XAxis dataKey="label" height={26} tick={false} tickLine={false} axisLine={false} />
+              <Bar yAxisId="vnd" dataKey="ticket" hide isAnimationActive={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Vùng vẽ — cuộn ngang, kéo để pan */}
+        <div ref={scrollRef}
+          className="flex-1 overflow-x-auto overflow-y-hidden cursor-grab active:cursor-grabbing select-none"
+          style={{ touchAction: 'pan-y' }}
+          onPointerDown={onPanDown} onPointerMove={onPanMove} onPointerUp={onPanUp} onPointerLeave={onPanUp}>
         <div style={{ minWidth }}>
           <ResponsiveContainer width="100%" height={430}>
-            <ComposedChart data={data} margin={{ top: 14, right: 16, bottom: 6, left: 6 }}
+            <ComposedChart data={data} margin={{ top: 14, right: 16, bottom: 6, left: 0 }}
               onClick={onChartClick} barGap={2} barCategoryGap={hasCompare ? '18%' : '28%'}>
               <defs>
                 <linearGradient id="gTicket" x1="0" y1="0" x2="0" y2="1">
@@ -294,10 +348,10 @@ export default function DebtRevenueChart({
               </defs>
 
               <CartesianGrid strokeDasharray="3 3" stroke={axGrid} vertical={false} />
-              <XAxis dataKey="label" tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }}
+              <XAxis dataKey="label" height={26} tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }}
                 interval={data.length > 14 ? Math.ceil(data.length / 12) : 0} />
-              {/* Trục trái: Tổng tiền vé bán (trăm triệu → tỷ) */}
-              <YAxis yAxisId="vnd" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={48} />
+              {/* Trục trái: Tổng tiền vé bán — ẨN ở đây (đã vẽ cố định bên ngoài), domain khóa để trùng mốc. */}
+              <YAxis yAxisId="vnd" domain={[0, vndMax]} hide />
               {/* 2026-12-18: Trục phải RIÊNG cho Tổng phí xuất vé (vài triệu → chục triệu)
                   — trước đây dùng chung trục trái nên bị dí sát đáy. */}
               <YAxis yAxisId="iss" orientation="right" domain={issDomain} tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkIss }} tickLine={false} axisLine={false} width={46} />
@@ -336,6 +390,7 @@ export default function DebtRevenueChart({
                 hide={isHidden('count')} isAnimationActive animationDuration={750} />
             </ComposedChart>
           </ResponsiveContainer>
+        </div>
         </div>
       </div>
 
