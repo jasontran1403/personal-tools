@@ -32,6 +32,8 @@ import { isTicketUnpaid, narrowBooking, isRefundBooking, enrichRefundOrigPrices,
 import DateRangePicker, { presetRange } from '../common/DateRangePicker'
 import Modal from '../common/Modal'
 import MobileFabCluster, { Fab } from '../common/MobileFabCluster'
+import DebtRevenueChart from './DebtRevenueChart'
+import { windowFromRange, twelveBuckets, compareWindow, aggregate } from '../../lib/debtChartData'
 
 // ── Config ─────────────────────────────────────────────────
 // 2026-11-07 (rev): bump schema version — giờ lưu { dates, notes } thay vì array.
@@ -554,6 +556,11 @@ export default function CustomersTab({ onOpenInvoices }) {
   const [sortPick, setSortPick] = useState(false)
   // 2026-11-12: Panel mobile — 'filter' | null (tìm kiếm + khoảng ngày gom modal).
   const [mobilePanel, setMobilePanel] = useState(false)
+  // 2026-12-18: Lọc theo HÃNG (null = tất cả) — áp cho CARD + BẢNG + CHART.
+  //   airlineCode là field cấp booking nên lọc = lọc danh sách booking.
+  const [airlineSel, setAirlineSel] = useState(null)   // null | string[]
+  // 2026-12-18: Năm so sánh trên chart (null = không so sánh).
+  const [compareYear, setCompareYear] = useState(null)
 
   // Load companies + fetch toàn bộ booking (phân trang).
   useEffect(() => {
@@ -619,13 +626,32 @@ export default function CustomersTab({ onOpenInvoices }) {
     return { fromMs: at(range.from, false), toMs: at(range.to, true) }
   }, [range])
 
+  // 2026-12-18: Danh sách hãng có trong dữ liệu (để đổ vào nút lọc) + số booking.
+  const airlineOptions = useMemo(() => {
+    const m = new Map()
+    for (const b of bookings) {
+      const code = b.airlineCode || ''
+      if (!code) continue
+      m.set(code, (m.get(code) || 0) + 1)
+    }
+    return [...m.entries()].map(([code, count]) => ({ code, count }))
+      .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
+  }, [bookings])
+
+  // 2026-12-18: Booking sau khi LỌC HÃNG — nguồn dùng chung cho card/bảng/chart.
+  const scopedBookings = useMemo(() => {
+    if (!airlineSel || airlineSel.length === 0) return bookings
+    const set = new Set(airlineSel)
+    return bookings.filter(b => set.has(b.airlineCode))
+  }, [bookings, airlineSel])
+
   // Gộp theo công ty (các công ty có booking) + mỗi khách-lẻ ĐÃ TẠO là 1 row.
   //   2026-11-08: Row khách-lẻ dựng từ `walkInPassengers` (đã tạo trong hệ thống)
   //   — không dựng từ tickets. Match ticket với passenger theo passengerId trước,
   //   fallback uppercase name. Ticket không match passenger nào → bỏ qua (dữ liệu
   //   cũ chưa gán passengerId).
   const rows = useMemo(() => {
-    enrichRefundOrigPrices(bookings)
+    enrichRefundOrigPrices(scopedBookings)
     const map = new Map()
     const getCompany = (id) => companies.find(c => c.id === id)
 
@@ -673,7 +699,7 @@ export default function CustomersTab({ onOpenInvoices }) {
     const walkInKeyOfTicket = new Map()
     const bookingWalkInKeys = new Map()
 
-    for (const b of bookings) {
+    for (const b of scopedBookings) {
       // 2026-11-11: Booking có nằm trong khoảng ngày đang chọn không (theo ngày
       //   bán, fallback ngày tạo). Ngoài khoảng → không cộng doanh thu / số vé
       //   nhưng VẪN tính công nợ (công nợ là số hiện tại).
@@ -805,8 +831,31 @@ export default function CustomersTab({ onOpenInvoices }) {
       r.paxCount = r.paxNames.size
       r.history.sort((a, b) => (b.saleDate || 0) - (a.saleDate || 0))
     }
-    return groupWalkInRows(list, bookings, walkInKeyOfTicket, bookingWalkInKeys)
-  }, [bookings, companies, walkInPassengers, meta, fromMs, toMs])
+    return groupWalkInRows(list, scopedBookings, walkInKeyOfTicket, bookingWalkInKeys)
+  }, [scopedBookings, companies, walkInPassengers, meta, fromMs, toMs])
+
+  // 2026-12-18: Dữ liệu chart — LUÔN 12 điểm theo khung ngày đang chọn
+  //   (windowFromRange + twelveBuckets); kèm bộ số của năm so sánh nếu bật.
+  //   Dùng scopedBookings (đã lọc hãng, toàn thời gian) để so sánh năm khác
+  //   vẫn có dữ liệu; ticketSums tái dùng đúng logic quy đổi tiền.
+  const chartModel = useMemo(() => {
+    const win = windowFromRange(range, scopedBookings)
+    const { unit, buckets } = twelveBuckets(win.startMs, win.endMs)
+    const cur = aggregate(scopedBookings, buckets, ticketSums)
+    let cmpBuckets = null, cmp = null
+    if (compareYear != null) {
+      const cw = compareWindow(win.startMs, win.endMs, compareYear)
+      const r = twelveBuckets(cw.startMs, cw.endMs)
+      cmpBuckets = r.buckets
+      cmp = aggregate(scopedBookings, cmpBuckets, ticketSums)
+    }
+    const data = buckets.map((b, i) => ({
+      label: b.label, sub: b.sub,
+      ticket: cur[i].ticket, iss: cur[i].iss, count: cur[i].count,
+      ...(cmp ? { cmpLabel: cmpBuckets[i].label, cticket: cmp[i].ticket, ciss: cmp[i].iss, ccount: cmp[i].count } : {}),
+    }))
+    return { unit, data, baseYear: new Date(win.startMs).getFullYear() }
+  }, [scopedBookings, range, compareYear])
 
   // Filter + sort.
   const filtered = useMemo(() => {
@@ -874,7 +923,7 @@ export default function CustomersTab({ onOpenInvoices }) {
     try {
       const now = new Date()
       let firstSold = Infinity
-      for (const b of bookings) {
+      for (const b of scopedBookings) {
         const w = b.saleDate || b.createdAt
         if (w && w < firstSold) firstSold = w
       }
@@ -1013,6 +1062,21 @@ export default function CustomersTab({ onOpenInvoices }) {
         <StatTile label="Công nợ hiện tại" value={totals.debt}
           tone={totals.debt > 0.5 ? 'rose' : totals.debt < -0.5 ? 'emerald' : 'slate'} align="right" />
       </div>
+
+      {/* 2026-12-18: Chart doanh thu / phí xuất vé / số vé bán theo thời điểm.
+          Lọc hãng + so sánh năm nằm trong header của chart. */}
+      <DebtRevenueChart
+        unit={chartModel.unit}
+        data={chartModel.data}
+        loading={loading}
+        airlineOptions={airlineOptions}
+        selectedAirlines={airlineSel}
+        onAirlineChange={setAirlineSel}
+        compareYear={compareYear}
+        baseYear={chartModel.baseYear}
+        onSetCompare={setCompareYear}
+        onClearCompare={() => setCompareYear(null)}
+      />
 
       {/* 2026-11-12: Toolbar — chỉ desktop. Mobile: tìm kiếm + ngày vào modal,
           toggle + xuất báo cáo là FAB ở góc phải dưới. */}

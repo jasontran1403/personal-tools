@@ -947,13 +947,19 @@ function base64ToBlob(b64, type = 'application/pdf') {
 }
 
 function reportDraftFilename(u) {
+  // 2026-12-18: Hóa đơn TÁCH theo vé → dùng tên file BE dựng sẵn
+  //   ("Draft-Invoice-<tên khách>-<số vé | mã booking>.pdf"), nguồn chân lý
+  //   duy nhất, khớp với tên file khi tải từ nút "HĐ Nháp".
+  if (u.anchorTicketId != null && u.fileName) {
+    return sanitizeFilename(u.fileName.replace(/\.pdf$/i, '')) + '.pdf'
+  }
   const codes = ((u.bookingCodes && u.bookingCodes.length ? u.bookingCodes : [u.bookingCode]) || [])
     .filter(Boolean)
   const pax = u.paxCount || 0
   let base = codes.length > 1
     ? `Draft-Invoice-${codes.join('-')}-${pax}pax`
     : `Draft-Invoice-${codes[0] || u.bookingId}`
-  // 2026-11-24: Hóa đơn tách theo vé (anchorTicketId) → thêm tên khách để phân biệt.
+  // Fallback (BE chưa trả fileName): hóa đơn tách → thêm tên khách để phân biệt.
   if (u.anchorTicketId != null && u.buyerName) base += `-${u.buyerName}`
   return sanitizeFilename(base) + '.pdf'
 }
