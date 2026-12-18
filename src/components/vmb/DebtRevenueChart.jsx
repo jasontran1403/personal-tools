@@ -196,8 +196,10 @@ export default function DebtRevenueChart({
     }
     mi = mi || 1; mc = mc || 1
     return {
+      // Phí xuất vé (area) nằm BĂNG DƯỚI; số vé (line) BĂNG TRÊN nhưng hạ bớt độ
+      // cao (thêm headroom phía trên) để không sát đỉnh chart.
       issDomain: [0, Math.ceil(mi * 2.3)],
-      cntDomain: [-Math.ceil(mc * 1.25), Math.ceil(mc * 1.08)],
+      cntDomain: [-Math.ceil(mc * 1.1), Math.ceil(mc * 1.9)],
     }
   }, [data])
 
@@ -273,7 +275,7 @@ export default function DebtRevenueChart({
       {/* Chart (pan ngang khi hẹp) */}
       <div className="px-1 sm:px-2 py-2 overflow-x-auto">
         <div style={{ minWidth }}>
-          <ResponsiveContainer width="100%" height={340}>
+          <ResponsiveContainer width="100%" height={430}>
             <ComposedChart data={data} margin={{ top: 14, right: 16, bottom: 6, left: 6 }}
               onClick={onChartClick} barGap={2} barCategoryGap={hasCompare ? '18%' : '28%'}>
               <defs>
@@ -292,7 +294,8 @@ export default function DebtRevenueChart({
               </defs>
 
               <CartesianGrid strokeDasharray="3 3" stroke={axGrid} vertical={false} />
-              <XAxis dataKey="label" tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }} interval={0} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }}
+                interval={data.length > 14 ? Math.ceil(data.length / 12) : 0} />
               {/* Trục trái: Tổng tiền vé bán (trăm triệu → tỷ) */}
               <YAxis yAxisId="vnd" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={48} />
               {/* 2026-12-18: Trục phải RIÊNG cho Tổng phí xuất vé (vài triệu → chục triệu)

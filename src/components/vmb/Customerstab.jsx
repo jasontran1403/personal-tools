@@ -645,6 +645,14 @@ export default function CustomersTab({ onOpenInvoices }) {
     return bookings.filter(b => set.has(b.airlineCode))
   }, [bookings, airlineSel])
 
+  // 2026-12-18: Các companyId là "Khách lẻ sentinel" — để chart phân loại
+  //   Công ty / Khách lẻ giống logic bảng.
+  const walkInCompanyIds = useMemo(() => {
+    const s = new Set()
+    for (const p of walkInPassengers) if (p.companyId != null) s.add(p.companyId)
+    return s
+  }, [walkInPassengers])
+
   // Gộp theo công ty (các công ty có booking) + mỗi khách-lẻ ĐÃ TẠO là 1 row.
   //   2026-11-08: Row khách-lẻ dựng từ `walkInPassengers` (đã tạo trong hệ thống)
   //   — không dựng từ tickets. Match ticket với passenger theo passengerId trước,
@@ -839,15 +847,20 @@ export default function CustomersTab({ onOpenInvoices }) {
   //   Dùng scopedBookings (đã lọc hãng, toàn thời gian) để so sánh năm khác
   //   vẫn có dữ liệu; ticketSums tái dùng đúng logic quy đổi tiền.
   const chartModel = useMemo(() => {
+    // 2026-12-18: chart phản ánh bộ lọc Công ty / Khách lẻ (KHÔNG theo ô tìm kiếm).
+    const includeTicket = (t) => {
+      const realCompany = t.companyId != null && !walkInCompanyIds.has(t.companyId)
+      return kind === 'company' ? realCompany : !realCompany
+    }
     const win = windowFromRange(range, scopedBookings)
     const { unit, buckets } = twelveBuckets(win.startMs, win.endMs)
-    const cur = aggregate(scopedBookings, buckets, ticketSums)
+    const cur = aggregate(scopedBookings, buckets, ticketSums, includeTicket)
     let cmpBuckets = null, cmp = null
     if (compareYear != null) {
       const cw = compareWindow(win.startMs, win.endMs, compareYear)
       const r = twelveBuckets(cw.startMs, cw.endMs)
       cmpBuckets = r.buckets
-      cmp = aggregate(scopedBookings, cmpBuckets, ticketSums)
+      cmp = aggregate(scopedBookings, cmpBuckets, ticketSums, includeTicket)
     }
     const data = buckets.map((b, i) => ({
       label: b.label, sub: b.sub,
@@ -855,7 +868,7 @@ export default function CustomersTab({ onOpenInvoices }) {
       ...(cmp ? { cmpLabel: cmpBuckets[i].label, cticket: cmp[i].ticket, ciss: cmp[i].iss, ccount: cmp[i].count } : {}),
     }))
     return { unit, data, baseYear: new Date(win.startMs).getFullYear() }
-  }, [scopedBookings, range, compareYear])
+  }, [scopedBookings, range, compareYear, kind, walkInCompanyIds])
 
   // Filter + sort.
   const filtered = useMemo(() => {
@@ -1496,12 +1509,12 @@ function StatTile({ label, value, sub, tone = 'slate', align = 'left' }) {
   // 2026-11-12: canh phải chỉ trên MOBILE (desktop giữ nguyên canh trái).
   const alignCls = align === 'right' ? 'text-right sm:text-left' : ''
   return (
-    <div className={`rounded-xl border border-gray-200 bg-white px-3 py-2 ${alignCls}`}>
-      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">{label}</div>
-      <div className={`font-mono tabular-nums text-lg font-bold leading-tight ${toneCls}`}>
+    <div className={`rounded-xl border border-gray-200 bg-white px-4 py-3.5 flex flex-col justify-center min-h-[84px] ${alignCls}`}>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">{label}</div>
+      <div className={`font-mono tabular-nums text-xl font-bold leading-tight mt-0.5 ${toneCls}`}>
         {formatMoney(value, 'VND', { withUnit: false })}
       </div>
-      {sub && <div className="text-[10px] text-gray-400 leading-tight">{sub}</div>}
+      {sub && <div className="text-[11px] text-gray-400 leading-tight mt-0.5">{sub}</div>}
     </div>
   )
 }

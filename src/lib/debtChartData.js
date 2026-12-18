@@ -60,20 +60,31 @@ export function windowFromRange(range, bookings = []) {
   return { startMs: startOfMonth(addMonths(now, -11)), endMs: endOfDay(now) }
 }
 
-/** Tạo đúng 12 bucket theo quy tắc trên. Trả { unit, buckets:[{start,end,label,sub}] }. */
+/**
+ * Chia các điểm NẰM ĐÚNG trong khoảng [start, end] đang lọc (không neo lùi về
+ * trước). Trả { unit, buckets:[{start,end,label,sub}] }.
+ *
+ *   • ≤ 31 ngày          → theo NGÀY, mỗi ngày trong khoảng 1 điểm.
+ *   • ≤ 12 tháng (>31 ngày) → theo THÁNG, mỗi tháng trong khoảng 1 điểm.
+ *   • > 12 tháng         → chia đều thành 12 điểm.
+ *
+ * Nhờ vậy chọn "tháng 12" chỉ hiện các ngày của tháng 12, chọn cả năm hiện 12
+ * tháng — chart luôn phản ánh đúng bộ lọc thời gian.
+ */
 export function twelveBuckets(startMs, endMs) {
   if (endMs < startMs) { const t = startMs; startMs = endMs; endMs = t }
 
   const spanDays = Math.round((startOfDay(endMs) - startOfDay(startMs)) / DAY) + 1
 
-  // (1) ≤ 12 ngày → theo ngày, 12 điểm kết thúc ở ngày `end`.
-  if (spanDays <= 12) {
-    const base = startOfDay(endMs)
+  // (1) ≤ 31 ngày → theo NGÀY, đúng từng ngày trong khoảng.
+  if (spanDays <= 31) {
     const buckets = []
-    for (let i = 11; i >= 0; i--) {
-      const s = base - i * DAY
+    let s = startOfDay(startMs)
+    const last = startOfDay(endMs)
+    while (s <= last) {
       const d = new Date(s)
       buckets.push({ start: s, end: s + DAY - 1, label: `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`, sub: String(d.getFullYear()) })
+      s += DAY
     }
     return { unit: 'day', buckets }
   }
@@ -82,19 +93,19 @@ export function twelveBuckets(startMs, endMs) {
   const eY = new Date(endMs).getFullYear(), eM = new Date(endMs).getMonth()
   const monthsSpan = (eY - sY) * 12 + (eM - sM) + 1
 
-  // (2) ≤ 1 năm → theo tháng, 12 điểm kết thúc ở tháng `end`.
-  if (monthsSpan <= 12 && spanDays <= 366) {
-    const base = startOfMonth(endMs)
+  // (2) ≤ 12 tháng → theo THÁNG, đúng từng tháng trong khoảng.
+  if (monthsSpan <= 12) {
     const buckets = []
-    for (let i = 11; i >= 0; i--) {
-      const s = addMonths(base, -i)
-      const d = new Date(s)
-      buckets.push({ start: s, end: endOfMonth(s), label: `${pad2(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`, sub: String(d.getFullYear()) })
+    let m = startOfMonth(startMs)
+    for (let i = 0; i < monthsSpan; i++) {
+      const d = new Date(m)
+      buckets.push({ start: m, end: endOfMonth(m), label: `${pad2(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`, sub: String(d.getFullYear()) })
+      m = addMonths(m, 1)
     }
     return { unit: 'month', buckets }
   }
 
-  // (3) > 1 năm → 12 bucket đều nhau trên [start, end].
+  // (3) > 12 tháng → chia đều thành 12 điểm trên [start, end].
   const s0 = startOfDay(startMs), e0 = endOfDay(endMs)
   const w = (e0 - s0 + 1) / 12
   const buckets = []
@@ -126,7 +137,7 @@ export function compareWindow(startMs, endMs, compareYear) {
  *   ticketSums — (t, b) => { ticketPrice, issuanceFee } (truyền từ CustomersTab).
  * Trả [{ ticket, iss, count }] đúng thứ tự bucket.
  */
-export function aggregate(bookings, buckets, ticketSums) {
+export function aggregate(bookings, buckets, ticketSums, includeTicket = null) {
   const pts = buckets.map(() => ({ ticket: 0, iss: 0, count: 0 }))
   for (const b of bookings || []) {
     const soldAt = b.saleDate || b.createdAt || 0
@@ -137,6 +148,8 @@ export function aggregate(bookings, buckets, ticketSums) {
     }
     if (idx < 0) continue
     for (const t of (b.tickets || [])) {
+      // 2026-12-18: lọc theo loại khách (Công ty / Khách lẻ) nếu có.
+      if (includeTicket && !includeTicket(t, b)) continue
       const s = ticketSums(t, b)
       const sell = (s.ticketPrice || 0) + (s.issuanceFee || 0)
       if (sell > 0.5) pts[idx].count += 1
