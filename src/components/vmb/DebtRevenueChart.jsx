@@ -184,11 +184,28 @@ export default function DebtRevenueChart({
   const tkIss  = dark ? '#5eead4' : '#0d9488'   // trục phải (phí xuất vé) — teal
   const cursorFill = dark ? 'rgba(129,140,248,0.14)' : 'rgba(99,102,241,0.06)'
 
+  // 2026-12-18: Tách 2 đường "Tổng phí xuất vé" và "Tổng số vé bán" sang 2
+  //   BĂNG dọc khác nhau để không dính/đè nhau:
+  //     • Phí xuất vé (area, trục iss) → băng DƯỚI  (domain 0..max*2.3).
+  //     • Số vé bán  (line, trục cnt)  → băng TRÊN  (domain âm → đẩy lên cao).
+  const { issDomain, cntDomain } = useMemo(() => {
+    let mi = 0, mc = 0
+    for (const d of data) {
+      mi = Math.max(mi, d.iss || 0, d.ciss || 0)
+      mc = Math.max(mc, d.count || 0, d.ccount || 0)
+    }
+    mi = mi || 1; mc = mc || 1
+    return {
+      issDomain: [0, Math.ceil(mi * 2.3)],
+      cntDomain: [-Math.ceil(mc * 1.25), Math.ceil(mc * 1.08)],
+    }
+  }, [data])
+
   const isHidden = (k) => !!hidden[k]
   const toggle = (k) => setHidden(h => ({ ...h, [k]: !h[k] }))
 
-  // Bề rộng tối thiểu để còn pan trên màn nhỏ; màn lớn (>= min) sẽ fill 100%.
-  const minWidth = (hasCompare ? 94 : 60) * Math.max(data.length, 1) + 110
+  // Bề rộng tối thiểu để còn pan trên màn nhỏ / cột trái hẹp; đủ rộng thì fill 100%.
+  const minWidth = (hasCompare ? 88 : 54) * Math.max(data.length, 1) + 96
 
   const empty = !loading && data.every(d => !d.ticket && !d.iss && !d.count && !d.cticket && !d.ciss && !d.ccount)
 
@@ -280,9 +297,9 @@ export default function DebtRevenueChart({
               <YAxis yAxisId="vnd" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={48} />
               {/* 2026-12-18: Trục phải RIÊNG cho Tổng phí xuất vé (vài triệu → chục triệu)
                   — trước đây dùng chung trục trái nên bị dí sát đáy. */}
-              <YAxis yAxisId="iss" orientation="right" tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkIss }} tickLine={false} axisLine={false} width={46} />
-              {/* Số vé bán: trục ẩn (đọc giá trị ở tooltip / panel chi tiết) để tránh 3 trục chen chúc. */}
-              <YAxis yAxisId="cnt" orientation="right" allowDecimals={false} hide />
+              <YAxis yAxisId="iss" orientation="right" domain={issDomain} tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkIss }} tickLine={false} axisLine={false} width={46} />
+              {/* Số vé bán: trục ẩn, băng TRÊN (đọc giá trị ở tooltip / modal chi tiết). */}
+              <YAxis yAxisId="cnt" orientation="right" domain={cntDomain} allowDecimals={false} hide />
               <Tooltip content={<ChartTooltip hasCompare={hasCompare} />} cursor={{ fill: cursorFill }} />
 
               {/* Năm so sánh (vẽ trước để nằm dưới) */}
@@ -326,16 +343,12 @@ export default function DebtRevenueChart({
         </div>
       )}
 
-      {/* Chi tiết điểm được click */}
-      {sel && (
-        <div className="mx-3 sm:mx-4 mb-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
-          <div className="flex items-center justify-between mb-2">
-            <div className="text-xs font-bold text-gray-800">
-              Chi tiết điểm: {sel.label}{hasCompare && sel.cmpLabel ? ` ↔ ${sel.cmpLabel}` : ''}
-            </div>
-            <button type="button" onClick={() => setSel(null)} className="text-gray-400 hover:text-gray-700 text-sm">✕</button>
-          </div>
-          <div className={`grid gap-2 ${hasCompare ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {/* 2026-12-18: Click vào điểm → MODAL chi tiết (không expand container). */}
+      <Modal open={!!sel} onClose={() => setSel(null)}
+        title={sel ? `Chi tiết điểm: ${sel.label}${hasCompare && sel.cmpLabel ? ` ↔ ${sel.cmpLabel}` : ''}` : ''}
+        size={hasCompare ? 'lg' : 'sm'}>
+        {sel && (
+          <div className={`grid gap-2 p-1 ${hasCompare ? 'sm:grid-cols-2 grid-cols-1' : 'grid-cols-1'}`}>
             <PointCol title={hasCompare ? `Năm nay (${sel.label})` : 'Giá trị'} tone="now"
               ticket={sel.ticket} iss={sel.iss} count={sel.count} />
             {hasCompare && (
@@ -343,8 +356,8 @@ export default function DebtRevenueChart({
                 ticket={sel.cticket} iss={sel.ciss} count={sel.ccount} />
             )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       <CompareYearModal open={modalOpen} onClose={() => setModalOpen(false)}
         baseYear={baseYear} current={compareYear} onPick={onSetCompare} />

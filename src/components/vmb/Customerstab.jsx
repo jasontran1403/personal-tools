@@ -1051,7 +1051,11 @@ export default function CustomersTab({ onOpenInvoices }) {
   }
 
   return (
-    <div className="h-full flex flex-col">
+    // 2026-12-18: Màn lớn (lg+) chia 2 cột — TRÁI: card tổng + biểu đồ;
+    //   PHẢI: tìm kiếm/lọc/xuất + bảng. Mobile: 1 cột, cuộn dọc cả trang.
+    <div className="h-full flex flex-col lg:flex-row lg:gap-3 overflow-y-auto lg:overflow-hidden">
+      {/* ── Cột TRÁI (lg) — 4 card tổng + biểu đồ doanh thu ── */}
+      <div className="flex flex-col lg:w-[46%] xl:w-[42%] lg:shrink-0 lg:h-full lg:overflow-auto lg:pr-1">
       {/* ── 2026-11-11: Dòng thông số tổng của danh sách đang hiển thị ── */}
       <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2 px-1">
         <StatTile label="Tổng tiền vé" value={totals.ticket}
@@ -1077,7 +1081,10 @@ export default function CustomersTab({ onOpenInvoices }) {
         onSetCompare={setCompareYear}
         onClearCompare={() => setCompareYear(null)}
       />
+      </div>{/* /cột trái */}
 
+      {/* ── Cột PHẢI (lg) — tìm kiếm, lọc, xuất báo cáo, bảng công nợ ── */}
+      <div className="flex flex-col min-w-0 lg:flex-1 lg:h-full lg:overflow-hidden">
       {/* 2026-11-12: Toolbar — chỉ desktop. Mobile: tìm kiếm + ngày vào modal,
           toggle + xuất báo cáo là FAB ở góc phải dưới. */}
       <div className="shrink-0 hidden lg:flex flex-wrap items-center gap-2 mb-3 px-1">
@@ -1227,8 +1234,10 @@ export default function CustomersTab({ onOpenInvoices }) {
         </table>
       </div>
 
-      {/* Mobile cards — thay bảng trên mobile (lg:hidden) */}
-      <div className="lg:hidden flex-1 min-h-0 overflow-auto space-y-2 no-scrollbar">
+      {/* Mobile cards — thay bảng trên mobile (lg:hidden).
+          2026-12-18: cao 600px để hiện nhiều dòng hơn (biểu đồ đẩy bảng xuống);
+          trang vẫn cuộn dọc được, vùng bảng cuộn riêng. */}
+      <div className="lg:hidden h-[600px] overflow-auto overscroll-contain space-y-2 no-scrollbar">
         {loading && filtered.length === 0 ? (
           <div className="text-center text-xs text-gray-400 italic py-10">Đang tải…</div>
         ) : filtered.length === 0 ? (
@@ -1241,6 +1250,8 @@ export default function CustomersTab({ onOpenInvoices }) {
             onDebt={() => setDebtFor(r)} />
         ))}
       </div>
+
+      </div>{/* /cột phải */}
 
       {/* 2026-11-12: FAB mobile — filter · toggle CTY/LẺ · xuất báo cáo */}
       <MobileFabCluster storageKey="vmbCustomersFab">
