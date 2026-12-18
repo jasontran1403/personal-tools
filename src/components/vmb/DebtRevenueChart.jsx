@@ -216,8 +216,19 @@ export default function DebtRevenueChart({
     }
   }, [data])
 
+  // 2026-12-18: Mốc chia cho trục trái (dùng chung cho nhãn HTML + grid chart).
+  const vndTicks = useMemo(() => {
+    const n = 4
+    return Array.from({ length: n + 1 }, (_, i) => Math.round((vndMax * i) / n))
+  }, [vndMax])
+
   // 2026-12-18: Kéo (chuột/chạm) để pan ngang vùng chart; trục trái tách riêng cố định.
-  const AXIS_W = 52
+  const AXIS_W = 54
+  // Hình học vùng vẽ của ComposedChart (để vẽ trục trái bằng HTML cho khớp):
+  //   tổng cao CH_H; chừa trên PLOT_TOP (= margin top); chừa dưới PLOT_BOTTOM (= XAxis height + margin bottom).
+  const CH_H = 430
+  const PLOT_TOP = 14
+  const PLOT_BOTTOM = 32   // XAxis height(26) + margin bottom(6)
   const scrollRef = useRef(null)
   const dragRef = useRef({ down: false, moved: false, x: 0, left: 0 })
   const onPanDown = (e) => {
@@ -309,18 +320,21 @@ export default function DebtRevenueChart({
         ))}
       </div>
 
-      {/* Chart: trục TRÁI cố định + vùng cuộn/PAN (kéo chuột/chạm) */}
-      <div className="px-1 sm:px-2 py-2 flex">
-        {/* Trục trái (tiền vé) — CỐ ĐỊNH, không cuộn */}
-        <div className="shrink-0" style={{ width: AXIS_W }}>
-          <ResponsiveContainer width="100%" height={430}>
-            <ComposedChart data={data} margin={{ top: 14, right: 0, bottom: 6, left: 6 }}>
-              <YAxis yAxisId="vnd" domain={[0, vndMax]} tickFormatter={fmtShort}
-                tick={{ fontSize: 11, fill: tkVnd }} tickLine={false} axisLine={false} width={AXIS_W - 6} />
-              <XAxis dataKey="label" height={26} tick={false} tickLine={false} axisLine={false} />
-              <Bar yAxisId="vnd" dataKey="ticket" hide isAnimationActive={false} />
-            </ComposedChart>
-          </ResponsiveContainer>
+      {/* Chart: trục TRÁI cố định (vẽ bằng HTML → luôn hiện & không cuộn) + vùng cuộn/PAN.
+          select-none: chặn bôi đen vùng chart khi click/kéo (project đã bật select text toàn cục). */}
+      <div className="px-1 sm:px-2 py-2 flex select-none">
+        {/* Trục trái (tiền vé) — CỐ ĐỊNH, không cuộn. Nhãn khớp vùng vẽ của chart. */}
+        <div className="shrink-0 relative" style={{ width: AXIS_W, height: CH_H }} aria-hidden="true">
+          {vndTicks.map((v, i) => {
+            const top = PLOT_TOP + (1 - (vndMax ? v / vndMax : 0)) * (CH_H - PLOT_TOP - PLOT_BOTTOM)
+            return (
+              <div key={i}
+                className="absolute right-1.5 text-[11px] font-medium leading-none whitespace-nowrap tabular-nums"
+                style={{ top, transform: 'translateY(-50%)', color: tkVnd }}>
+                {fmtShort(v)}
+              </div>
+            )
+          })}
         </div>
 
         {/* Vùng vẽ — cuộn ngang, kéo để pan */}
@@ -329,8 +343,8 @@ export default function DebtRevenueChart({
           style={{ touchAction: 'pan-y' }}
           onPointerDown={onPanDown} onPointerMove={onPanMove} onPointerUp={onPanUp} onPointerLeave={onPanUp}>
         <div style={{ minWidth }}>
-          <ResponsiveContainer width="100%" height={430}>
-            <ComposedChart data={data} margin={{ top: 14, right: 16, bottom: 6, left: 0 }}
+          <ResponsiveContainer width="100%" height={CH_H}>
+            <ComposedChart data={data} margin={{ top: PLOT_TOP, right: 16, bottom: 6, left: 0 }}
               onClick={onChartClick} barGap={2} barCategoryGap={hasCompare ? '18%' : '28%'}>
               <defs>
                 <linearGradient id="gTicket" x1="0" y1="0" x2="0" y2="1">
@@ -350,8 +364,9 @@ export default function DebtRevenueChart({
               <CartesianGrid strokeDasharray="3 3" stroke={axGrid} vertical={false} />
               <XAxis dataKey="label" height={26} tick={{ fontSize: 11, fill: dark ? '#94a3b8' : '#6B7280' }} tickLine={false} axisLine={{ stroke: axLine }}
                 interval={data.length > 14 ? Math.ceil(data.length / 12) : 0} />
-              {/* Trục trái: Tổng tiền vé bán — ẨN ở đây (đã vẽ cố định bên ngoài), domain khóa để trùng mốc. */}
-              <YAxis yAxisId="vnd" domain={[0, vndMax]} hide />
+              {/* Trục trái: Tổng tiền vé bán — ẨN ở đây (đã vẽ cố định bên ngoài bằng HTML).
+                  Khóa domain + ticks trùng với nhãn HTML để grid ngang nằm đúng mốc. */}
+              <YAxis yAxisId="vnd" domain={[0, vndMax]} ticks={vndTicks} hide />
               {/* 2026-12-18: Trục phải RIÊNG cho Tổng phí xuất vé (vài triệu → chục triệu)
                   — trước đây dùng chung trục trái nên bị dí sát đáy. */}
               <YAxis yAxisId="iss" orientation="right" domain={issDomain} tickFormatter={fmtShort} tick={{ fontSize: 11, fill: tkIss }} tickLine={false} axisLine={false} width={46} />
